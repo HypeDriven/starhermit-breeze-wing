@@ -43,8 +43,6 @@ export function loadSfx(): void {
   for (const name of new Set([...Object.values(SAMPLES), ...Object.values(AMBIENCE)])) {
     loadClip(`sfx/${name}.opus`).then((c) => { clips.set(name, c); }, (e: unknown) => console.warn(`sfx ${name}: ${String(e)}`));
   }
-  for (const [k, f, type, a, d] of NOTE_LIST) {
-  }
 }
 /** cb(captionKey, vars) for each captioned event (an English caption key, translated by the caller). */
 export function setOnCaption(cb: (key: string, vars: Record<string, string | number>) => void): void { onCaption = cb; }
@@ -139,16 +137,18 @@ export function setPaused(on: boolean): void {
   try { ambience.fade(on ? 0 : 0.9 * LEVEL.ambience, 0.3); } catch { ambience = null; }
 }
 
-/** Each frame once the mixer runs: the ambience once its clip is in, then the music's next steps by mixer time. */
 let __bedsStarted = false;
 function startBeds(): void {
   if (__bedsStarted) return;
   __bedsStarted = true;
   void (async () => {
+    for (const [k, f, type, a, d] of NOTE_LIST) {
       renderTone(f, type, a, d).then((c) => { notes.set(k, c); }, (e: unknown) => console.warn(`audio: ${String(e)}`));
+    }
   })();
 }
 
+/** Each frame once the mixer runs: the ambience once its clip is in, then the music's next steps by mixer time. */
 export function update(): void {
   startBeds();
   if (context.state !== "running") return;
