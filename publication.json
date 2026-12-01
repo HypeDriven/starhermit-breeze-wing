@@ -12,7 +12,7 @@
     "metadataSource": "starhermit.txt",
     "createdAt": "2026-09-01T07:00:58.558881+00:00",
     "coverArtSource": "manifest",
-    "coverArtUpdatedAt": "2026-11-28T15:37:39.508597+00:00",
+    "coverArtUpdatedAt": "2026-12-01T22:59:49.876136+00:00",
     "submittedByUserId": "2712e04e-461b-4d23-81ae-e40b429128a8",
     "submittedByUsername": "starhermit",
     "hosting": {
@@ -22,9 +22,9 @@
       "pinnedCommitSha": null,
       "deployedCommitSha": null,
       "deployError": null,
-      "deployedAt": "2026-11-28T15:37:39.494874+00:00",
+      "deployedAt": "2026-12-01T22:59:49.865515+00:00",
       "externalLaunchUrl": null,
-      "engineVersion": "1.53.0",
+      "engineVersion": "1.55.0",
       "deployWarning": null
     },
     "description": "Tap to keep a bird aloft and fly through narrow gates, aiming for the center to build scoring streaks.",
@@ -36,19 +36,19 @@
     "links": [],
     "isDisabled": false
   },
-  "publishedAt": "2026-11-28T15:37:39.810Z",
-  "sourceCommit": "adfd69de3a23415c8c42be5d00284322a0452841",
-  "bytesReceived": 2558011,
-  "archiveSha256": "11cd868680e3bb3e5cd09e2ef4904b09dc29ae7526330e0cc37249aadd701e45",
+  "publishedAt": "2026-12-01T22:59:50.057Z",
+  "sourceCommit": "f0ea14b4eb4fca749f5576e86adfc282bd616314",
+  "bytesReceived": 2557890,
+  "archiveSha256": "38761ac6e267360f789a2b20c0762bfcb0568e997ebb895031742b73962b9f48",
   "indexSha256": "179388d68dda7c3fdade3088e0cc903602aa45c42fe419fa9c991d13da154e29",
   "result": {
     "clientPublished": true,
     "serverImageLoaded": false,
     "imageDigest": null,
-    "bytesReceived": 2558011,
+    "bytesReceived": 2557890,
     "mode": "replace",
     "filesRemoved": 0,
-    "engineVersion": "1.53.0",
+    "engineVersion": "1.55.0",
     "deployWarning": null
   },
   "liveVerification": {
