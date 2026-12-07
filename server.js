@@ -20,7 +20,7 @@ import { createReadStream, existsSync, statSync } from 'node:fs';
 import { extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runReplay, REPLAY_SCHEMA_VERSION, RULES_VERSION } from './js/rules.js';
-import { CONTENT_VERSION, dailyContent, scoreChaseContent, ACHIEVEMENTS } from './js/content.js';
+import { dailyContent, scoreChaseContent, weeklyContent, featuredContentById, ACHIEVEMENTS } from './js/content.js';
 
 const ROOT = fileURLToPath(new URL('.', import.meta.url));
 const DATA_DIR = process.env.BW_DATA_DIR || join(ROOT, 'data');
@@ -121,6 +121,7 @@ function contentFor(ruleset) {
   if (ruleset.startsWith('chase-')) {
     return scoreChaseContent(parseInt(ruleset.slice(6), 16));
   }
+  if (ruleset.startsWith('weekly-')) return featuredContentById(ruleset);
   return null;
 }
 
@@ -192,10 +193,13 @@ async function handleApi(req, res, url) {
     }
     const config = contentFor(claim.ruleset);
     if (!config) return send(res, 400, { error: 'unknown-ruleset' });
-    if (claim.contentVersion !== CONTENT_VERSION) return send(res, 400, { error: 'stale-version' });
+    if (claim.contentVersion !== config.version) return send(res, 400, { error: 'stale-version' });
     if (config.seed !== claim.seed) return send(res, 400, { error: 'seed-mismatch' });
     // Stale daily boards are rejected (immutable seeds after publication).
     if (claim.ruleset.startsWith('daily-') && claim.board !== `daily-${config.dateKey}`) {
+      return send(res, 400, { error: 'board-mismatch' });
+    }
+    if (config.mode === 'weekly' && (claim.board !== config.id || config.id !== weeklyContent(Date.now()).id)) {
       return send(res, 400, { error: 'board-mismatch' });
     }
 
@@ -206,20 +210,25 @@ async function handleApi(req, res, url) {
       const r = runReplay(env);
       if (r.ok && r.state.score.total === claim.score) validated = true;
       else return send(res, 422, { error: `replay-invalid:${r.mismatch || 'score'}` });
-    } else if (!plausible(claim, config)) {
+    } else if (config.mode === 'weekly' || !plausible(claim, config)) {
       return send(res, 422, { error: 'implausible' });
     }
 
     const board = scores[claim.board] || [];
-    board.push({
+    const record = {
       name: nameOf(req), playerId: id, score: claim.score,
       validated, assists: claim.assists || {}, durationTicks: claim.durationTicks || 0,
       ruleset: claim.ruleset, seed: claim.seed, at: new Date().toISOString(),
-    });
+    };
+    const previous = config.mode === 'weekly' ? board.findIndex(row => row.playerId === id) : -1;
+    if (previous < 0) board.push(record);
+    else if (record.score > board[previous].score || (record.score === board[previous].score && record.durationTicks < board[previous].durationTicks)) {
+      board[previous] = record;
+    }
     board.sort((a, b) => b.score - a.score || a.durationTicks - b.durationTicks);
     scores[claim.board] = board.slice(0, 200);
     await saveTable('scores', scores);
-    const rank = scores[claim.board].findIndex((e) => e.playerId === id && e.score === claim.score) + 1;
+    const rank = scores[claim.board].findIndex((e) => e.playerId === id && (config.mode === 'weekly' || e.score === claim.score)) + 1;
     return send(res, 200, { ok: true, validated, rank: rank || null, casual: !validated });
   }
 

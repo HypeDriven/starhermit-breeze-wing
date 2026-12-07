@@ -1,7 +1,7 @@
 // The storybook sky on starhermit:scene, ported from the browser build's
 // three.js render layer (js/render.js before the port): the procedural bird
-// (sphere body and head, cone beak, eyes with catch-lights, tapered wing pods
-// kicked by each flap), the terracotta gate pillars with their glowing trims
+// (earned silhouettes and feather details, with wings kicked by each flap),
+// collections of title perches, and terracotta gates with their glowing trims
 // (the next gate's brighter, with a slow shimmer), floating islands and soft
 // clouds in parallax, the sky dome and the sea, the sun disc and its halo,
 // burst particles and ambient motes, the predicted-arc ghost dots, the
@@ -31,11 +31,11 @@
 //   are the page's own (three r160 units, engine.minor 28). The particles'
 //   soft dot is a DataTexture (sRGB, as the page's CanvasTexture).
 import {
-  ACESFilmicToneMapping, AdditiveBlending, BackSide, BufferAttribute, BufferGeometry, CircleGeometry, Color, ConeGeometry, CylinderGeometry, DataTexture, DirectionalLight, FloatType, Fog, Group, HemisphereLight, Mesh, MeshBasicMaterial, MeshLambertMaterial, MeshPhysicalMaterial, MeshStandardMaterial, OrthographicCamera, PMREMGenerator, PerspectiveCamera, PlaneGeometry, Points, PointsMaterial, RGBAFormat, ShaderMaterial, SphereGeometry, Sprite, SRGBColorSpace, SpriteMaterial, Vector3, renderer, scene,
+  ACESFilmicToneMapping, AdditiveBlending, BackSide, BoxGeometry, BufferAttribute, BufferGeometry, CircleGeometry, Color, ConeGeometry, CylinderGeometry, DataTexture, DirectionalLight, FloatType, Fog, Group, HemisphereLight, Mesh, MeshBasicMaterial, MeshLambertMaterial, MeshPhysicalMaterial, MeshStandardMaterial, OrthographicCamera, PMREMGenerator, PerspectiveCamera, PlaneGeometry, Points, PointsMaterial, RGBAFormat, RingGeometry, ShaderMaterial, SphereGeometry, Sprite, SRGBColorSpace, SpriteMaterial, Vector3, renderer, scene,
 } from "starhermit:scene";
 import { GPUParticleEmitter } from "starhermit:particles";
 import type { Material, MaterialHooks, Texture } from "starhermit:scene";
-import { WORLD, gateGapY, currentGapHalf, currentSpeed, SIM_DT, createRng } from "../js/rules.js";
+import { WORLD, gateSilhouette, currentGapHalf, currentSpeed, SIM_DT, createRng } from "../js/rules.js";
 import { THEMES } from "../js/content.js";
 import { MOTE_MAX, type Look } from "./quality.ts";
 
@@ -208,6 +208,8 @@ sun.add(sunHalo);
 const envGroup = new Group();
 const gateGroup = new Group();
 const birdGroup = new Group();
+const roostGroup = new Group();
+roostGroup.visible = false;
 const ghostGroup = new Group();
 
 // --- materials ------------------------------------------------------------------------------
@@ -237,6 +239,21 @@ let birdMat: Lit | null = null;
 let wingMat: Lit | null = null;
 let wingL: Group = new Group();
 let wingR: Group = new Group();
+let birdId = "breeze";
+let roostId: string | null = null;
+let presentation: "title" | "flight" = "flight";
+
+const birdLooks: Record<string, { body?: number; wing?: number; accent: number; wings: "plain" | "round" | "pointed"; crown?: boolean; tail?: "fan" | "fork" | "streamers" }> = {
+  breeze: { accent: 0xffc172, wings: "plain" },
+  "sun-crest": { body: 0xc95133, wing: 0xfa8b40, accent: 0xffcf6a, wings: "plain", crown: true },
+  "ribbon-tail": { body: 0x227487, wing: 0x56bcbb, accent: 0x88e3c4, wings: "plain", tail: "streamers" },
+  roundwing: { body: 0xcb7c95, wing: 0xf9b4a2, accent: 0xffddd0, wings: "round", tail: "fan" },
+  "moon-kite": { body: 0x7081bb, wing: 0xc3d7fb, accent: 0xc3eafd, wings: "pointed", crown: true, tail: "fork" },
+  "storm-petrel": { body: 0x4e647c, wing: 0x8ca9c4, accent: 0xffe8d8, wings: "pointed", tail: "fan" },
+  sunskimmer: { body: 0xd56c43, wing: 0xfbb176, accent: 0xffdf81, wings: "pointed", tail: "streamers" },
+  "velvet-swift": { body: 0x57316e, wing: 0xaa7ab5, accent: 0xffbec4, wings: "pointed", tail: "fork" },
+};
+
 function disposeTree(o: { traverse(cb: (o: unknown) => void): void }): void {
   o.traverse((x) => {
     const m = x as Mesh;
@@ -245,18 +262,30 @@ function disposeTree(o: { traverse(cb: (o: unknown) => void): void }): void {
   });
 }
 function buildBird(): void {
-  for (const c of [...birdGroup.children]) { birdGroup.remove(c); disposeTree(c); }
+  const geometries = new Set<BufferGeometry>();
+  const materials = new Set<Material>();
+  birdGroup.traverse((x) => {
+    const mesh = x as Mesh;
+    if (mesh.geometry) geometries.add(mesh.geometry);
+    if (mesh.material) materials.add(mesh.material as Material);
+  });
+  for (const c of [...birdGroup.children]) birdGroup.remove(c);
+  for (const g of geometries) g.dispose();
+  for (const m of materials) m.dispose();
   const t = theme;
+  const chosen = birdLooks[birdId] ?? birdLooks.breeze!;
+  const bodyColor = chosen.body ?? t.bird, wingColor = chosen.wing ?? t.wing;
   const detailed = look!.detailed;
   const physical = detailed && look!.budget.material !== "lambert";
   if (physical) {
     // The browser build's feather sheen (not drawn here) over a soft PBR body.
-    birdMat = withEnv(new MeshPhysicalMaterial({ color: t.bird, roughness: 0.55, metalness: 0, envMapIntensity: 0.45 }));
-    wingMat = withEnv(new MeshPhysicalMaterial({ color: t.wing, roughness: 0.5, metalness: 0, envMapIntensity: 0.45 }));
+    birdMat = withEnv(new MeshPhysicalMaterial({ color: bodyColor, roughness: 0.55, metalness: 0, envMapIntensity: 0.45, emissive: bodyColor }));
+    wingMat = withEnv(new MeshPhysicalMaterial({ color: wingColor, roughness: 0.5, metalness: 0, envMapIntensity: 0.45, emissive: wingColor }));
   } else {
-    birdMat = std({ color: t.bird, roughness: 0.6, metalness: 0.05, envMapIntensity: 0.4 });
-    wingMat = std({ color: t.wing, roughness: 0.55, metalness: 0.05, envMapIntensity: 0.4 });
+    birdMat = std({ color: bodyColor, roughness: 0.6, metalness: 0.05, envMapIntensity: 0.4, emissive: bodyColor });
+    wingMat = std({ color: wingColor, roughness: 0.55, metalness: 0.05, envMapIntensity: 0.4, emissive: wingColor });
   }
+  lightShowcaseBird();
   const shadowed = (m: Mesh): Mesh => { m.castShadow = true; m.receiveShadow = true; return m; };
   const body = shadowed(new Mesh(new SphereGeometry(0.5, detailed ? 32 : 24, detailed ? 24 : 18), birdMat));
   body.scale.set(1.15, 0.95, 0.9);
@@ -284,9 +313,12 @@ function buildBird(): void {
   const wing = (side: number): Group => {
     const g = new Group();
     const geo = new SphereGeometry(0.5, detailed ? 20 : 14, detailed ? 14 : 10);
-    geo.scale(0.6, 0.18, 1.05);
+    if (chosen.wings === "round") geo.scale(0.98, 0.26, 0.94);
+    else if (chosen.wings === "pointed") geo.scale(0.42, 0.16, 1.38);
+    else geo.scale(0.6, 0.18, 1.05);
     const w = shadowed(new Mesh(geo, wingMat!));
     w.position.set(-0.12, 0, 0.55 * side);
+    if (chosen.wings === "pointed") w.rotation.y = -0.40 * side;
     g.add(w);
     g.position.set(-0.05, 0.12, 0.1 * side);
     return g;
@@ -294,6 +326,81 @@ function buildBird(): void {
   wingL = wing(1);
   wingR = wing(-1);
   birdGroup.add(body, head, beak, eye(0.2), eye(-0.2), wingL, wingR);
+  if (birdId !== "breeze") {
+    const accent = std({ color: chosen.accent, roughness: 0.58, emissive: chosen.accent, emissiveIntensity: 0.12 });
+    const plume = (x: number, y: number, z: number, sx: number, sy: number, sz: number, yaw = 0, roll = 0): void => {
+      const m = shadowed(new Mesh(new SphereGeometry(0.5, 10, 8), accent));
+      m.position.set(x, y, z); m.scale.set(sx, sy, sz); m.rotation.y = yaw; m.rotation.z = roll;
+      birdGroup.add(m);
+    };
+    // The throat patch anchors the new silhouettes. Wings and feathers stay cosmetic.
+    plume(0.23, -0.06, 0.11, 0.59, 0.42, 0.76);
+    if (chosen.crown) {
+      plume(0.27, 0.55, 0, 0.19, 0.45, 0.17, 0, 0.36);
+      plume(0.09, 0.47, 0.01, 0.16, 0.34, 0.15, 0, 0.57);
+    }
+    if (chosen.tail === "fan") {
+      for (const side of [-1, 0, 1]) plume(-0.58, -0.06, side * 0.16, 0.75, 0.13, 0.25, side * 0.36, 0.27);
+    } else if (chosen.tail) {
+      const span = chosen.tail === "streamers" ? 1.28 : 0.92;
+      const setback = chosen.tail === "streamers" ? -0.91 : -0.71;
+      plume(setback, -0.12, 0.15, span, 0.11, 0.16, 0.31, 0.12);
+      plume(setback + 0.09, -0.03, -0.15, span * 0.94, 0.12, 0.17, -0.39, 0.24);
+    }
+  }
+}
+
+const roostColors: Record<string, [number, number]> = {
+  dawn: [0x91594d, 0xffb587], day: [0x577954, 0xffd88e], dusk: [0x66578e, 0xf4a9b4],
+  night: [0x314668, 0xaddafa], aurora: [0x24595e, 0x9cf3c7],
+};
+
+function buildRoost(): void {
+  for (const c of [...roostGroup.children]) { roostGroup.remove(c); disposeTree(c); }
+  const colors = roostId ? roostColors[roostId] : undefined;
+  roostGroup.visible = !!colors && presentation === "title";
+  if (!colors || !look) return;
+  const [base, accent] = colors;
+  const rock = new Mesh(new CylinderGeometry(0.73, 0.93, 0.26, 7),
+    std({ color: base, roughness: 0.82, emissive: base, emissiveIntensity: 0.19 }));
+  const trim = new Mesh(new CylinderGeometry(0.75, 0.75, 0.08, 7), std({ color: accent, roughness: 0.56, emissive: accent, emissiveIntensity: 0.2 }));
+  const foot = new Mesh(new ConeGeometry(0.72, 0.87, 7), std({ color: base, roughness: 0.93, emissive: base, emissiveIntensity: 0.19 }));
+  trim.position.y = 0.16;
+  foot.rotation.z = PI; foot.position.y = -0.52;
+  roostGroup.add(rock, trim, foot);
+  for (const side of [-1, 1]) {
+    const sprig = new Mesh(new ConeGeometry(0.13, 0.61, roostId === "day" ? 7 : 4),
+      std({ color: accent, roughness: 0.53, emissive: accent, emissiveIntensity: 0.15 }));
+    sprig.position.set(side * 0.64, 0.22, 0.13);
+    sprig.rotation.z = -side * 0.45;
+    roostGroup.add(sprig);
+  }
+}
+
+function lightShowcaseBird(): void {
+  const glow = presentation === "title" && (roostId !== null || birdId !== "breeze") ? 0.33 : 0;
+  if (birdMat) birdMat.emissiveIntensity = glow;
+  if (wingMat) wingMat.emissiveIntensity = glow;
+}
+
+export function setCosmetics(bird: string | null, roost: string | null): void {
+  const nextBird = bird && Object.hasOwn(birdLooks, bird) ? bird : "breeze";
+  const nextRoost = roost && Object.hasOwn(roostColors, roost) ? roost : null;
+  if (birdId !== nextBird) { birdId = nextBird; if (look) buildBird(); }
+  if (roostId !== nextRoost) {
+    roostId = nextRoost;
+    if (look) buildRoost();
+    lightShowcaseBird();
+  }
+}
+
+export function setShowcase(on: boolean): void {
+  const mode = on ? "title" : "flight";
+  if (presentation === mode) return;
+  presentation = mode;
+  roostGroup.visible = !!roostId && on;
+  lightShowcaseBird();
+  camY = 0;
 }
 
 // --- the ghost arc ------------------------------------------------------------------------------
@@ -309,7 +416,7 @@ const ghostDots: Mesh[] = [];
   }
 }
 function updateGhostArc(state: State): void {
-  const show = state.phase !== "terminal" && !reducedMotion && assistArc;
+  const show = presentation !== "title" && state.phase !== "terminal" && !reducedMotion && assistArc;
   const p = state.config.params;
   let y = state.bird.y, vy = state.phase === "ready" ? p.lift : state.bird.vy + p.lift;
   for (let i = 0; i < ghostDots.length; i++) {
@@ -345,7 +452,10 @@ fn surface(s: Surface) -> Surface {
   return o;
 }`,
 };
-interface GateMesh { group: Group; top: Mesh; bot: Mesh; topTrim: Mesh; botTrim: Mesh; trimMat: Lit }
+interface GateMesh {
+  group: Group; top: Mesh; bot: Mesh; topTrim: Mesh; botTrim: Mesh; trimMat: Lit;
+  teeth?: [Group, Group]; obstacle?: { kind: "moth" | "thorn"; group: Group; wings: Mesh[] };
+}
 const gateMeshes = new Map<number, GateMesh>();
 let pillarGeo: BufferGeometry | null = null;
 let trimGeo: BufferGeometry | null = null;
@@ -388,6 +498,104 @@ function layoutGate(g: GateMesh, x: number, gapY: number, gapHalf: number): void
   g.topTrim.position.set(x, gapY + gapHalf + 0.1, 0);
   g.botTrim.position.set(x, gapY - gapHalf - 0.1, 0);
 }
+
+// Shared, unlit materials keep the obstacle's playable envelope legible in
+// the darker skies. All positions and the radii come from the rules.
+const toothGeometry = new ConeGeometry(WORLD.gateHalfWidth / 3, 1, 6);
+const toothMaterial = new MeshBasicMaterial({ color: 0xb33659 });
+const lipGeometry = new BoxGeometry(WORLD.gateHalfWidth * 2, 0.055, 0.055);
+const lipMaterial = new MeshBasicMaterial({ color: 0xffacc3 });
+const obstacleRingGeometry = new RingGeometry(0.89, 1, 24);
+const mothBodyGeometry = new SphereGeometry(0.32, 10, 8);
+const mothWingGeometry = new SphereGeometry(0.5, 11, 8);
+const thornBodyGeometry = new SphereGeometry(0.66, 10, 8);
+const thornTipGeometry = new ConeGeometry(0.19, 0.44, 5);
+const mothBodyMaterial = new MeshBasicMaterial({ color: 0x71443b });
+const mothWingMaterial = new MeshBasicMaterial({ color: 0xffc377 });
+const mothRingMaterial = new MeshBasicMaterial({ color: 0xffaf7b });
+const thornBodyMaterial = new MeshBasicMaterial({ color: 0x76294f });
+const thornTipMaterial = new MeshBasicMaterial({ color: 0xe7669d });
+const thornRingMaterial = new MeshBasicMaterial({ color: 0xff9aca });
+
+function spikeLip(direction: number): Group {
+  const lip = new Group();
+  for (const i of [-1, 0, 1]) {
+    const tooth = new Mesh(toothGeometry, toothMaterial);
+    tooth.position.set((2 / 3) * WORLD.gateHalfWidth * i, direction * 0.5, 0.31);
+    if (direction < 0) tooth.rotation.z = PI;
+    lip.add(tooth);
+  }
+  // A slim continuous edge marks the collision plane between the tips.
+  const limit = new Mesh(lipGeometry, lipMaterial);
+  limit.position.set(0, direction, 0.49);
+  lip.add(limit);
+  return lip;
+}
+
+function layoutSpikes(g: GateMesh, x: number, y: number, half: number, depth: number): void {
+  if (!depth) {
+    if (g.teeth) for (const lip of g.teeth) lip.visible = false;
+    return;
+  }
+  if (!g.teeth) {
+    g.teeth = [spikeLip(-1), spikeLip(1)];
+    g.group.add(...g.teeth);
+  }
+  const [top, bot] = g.teeth;
+  top.visible = bot.visible = true;
+  top.position.set(x, y + half, 0);
+  bot.position.set(x, y - half, 0);
+  top.scale.y = bot.scale.y = depth;
+}
+
+function createObstacle(kind: "moth" | "thorn"): NonNullable<GateMesh["obstacle"]> {
+  const group = new Group();
+  const wings: Mesh[] = [];
+  const ring = new Mesh(obstacleRingGeometry, kind === "moth" ? mothRingMaterial : thornRingMaterial);
+  ring.position.z = 0.24; ring.noAO = true;
+  if (kind === "moth") {
+    const body = new Mesh(mothBodyGeometry, mothBodyMaterial);
+    body.scale.set(0.72, 1.62, 0.8);
+    for (const side of [-1, 1]) {
+      const wing = new Mesh(mothWingGeometry, mothWingMaterial);
+      wing.position.set(side * 0.39, 0.08, -0.03);
+      wing.scale.set(0.97, 0.79, 0.27); wing.rotation.z = side * 0.38;
+      wings.push(wing); group.add(wing);
+    }
+    group.add(body);
+  } else {
+    group.add(new Mesh(thornBodyGeometry, thornBodyMaterial));
+    for (let i = 0; i < 7; i++) {
+      const turn = (2 * PI * i) / 7;
+      const tip = new Mesh(thornTipGeometry, thornTipMaterial);
+      tip.rotation.z = turn;
+      tip.position.set(-Math.sin(turn) * 0.76, Math.cos(turn) * 0.76, 0.04);
+      group.add(tip);
+    }
+  }
+  group.add(ring);
+  return { kind, group, wings };
+}
+
+function layoutObstacle(g: GateMesh, drift: { x: number; y: number; radius: number; kind: string } | null, xCorrection: number, tick: number): void {
+  if (!drift) {
+    if (g.obstacle) g.obstacle.group.visible = false;
+    return;
+  }
+  const kind = drift.kind === "moth" ? "moth" : "thorn";
+  if (g.obstacle?.kind !== kind) {
+    if (g.obstacle) g.group.remove(g.obstacle.group);
+    g.obstacle = createObstacle(kind);
+    g.group.add(g.obstacle.group);
+  }
+  const { group, wings } = g.obstacle;
+  group.visible = true;
+  group.position.set(drift.x + xCorrection, drift.y, 0);
+  group.scale.setScalar(drift.radius);
+  const flutter = reducedMotion ? 0 : Math.sin(tick * 0.31) * 0.65;
+  wings.forEach((wing, i) => { wing.rotation.y = i === 0 ? -flutter : flutter; });
+}
+
 function clearGates(): void {
   for (const g of gateMeshes.values()) { gateGroup.remove(g.group); g.trimMat.dispose(); }
   gateMeshes.clear();
@@ -599,7 +807,7 @@ function applyEnv(): void {
 // --- building and the look --------------------------------------------------------------------------
 function build(): void {
   built = true;
-  scene.add(keyLight, keyLight.target, hemi, skyDome, sea, sun, envGroup, gateGroup, birdGroup, ghostGroup, sparkGroup, motes);
+  scene.add(keyLight, keyLight.target, hemi, skyDome, sea, sun, envGroup, gateGroup, roostGroup, birdGroup, ghostGroup, sparkGroup, motes);
   renderer.camera = camera;
   renderer.toneMapping = ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.05;
@@ -617,11 +825,13 @@ export function applyLook(next: Look): void {
   keyLight.castShadow = shadows;
   // Since minor 23 the engine keeps the game's mapSize whatever the level, so the level's size is set here.
   if (shadows) keyLight.shadow.mapSize = next.shadows;
+  // Contact-hardening sun shadows (host API 1.58 PCSS), scaled by the graphics level's penumbra sample budget.
+  keyLight.shadow.penumbra = shadows ? { angle: 0.6 } : null;
   skyUniforms.uDetail.value = next.skyDetailed ? 1 : 0;
   seaUniforms.uDetail.value = next.skyDetailed ? 1 : 0;
   sunHalo.visible = next.skyDetailed;
   const meshes = !prev || prev.detailed !== next.detailed || prev.reflections !== next.reflections || prev.budget.material !== next.budget.material || (prev.shadows > 0) !== shadows;
-  if (meshes) { buildBird(); clearGates(); }
+  if (meshes) { buildBird(); buildRoost(); clearGates(); }
   if (meshes || !prev || prev.budget.islands !== next.budget.islands || prev.budget.clouds !== next.budget.clouds || prev.budget.tufts !== next.budget.tufts || prev.budget.cloudDetail !== next.budget.cloudDetail) buildEnvironment(envSeed);
   poolSize = Math.max(16, next.budget.pool);
   moteGeo.setDrawRange(0, next.budget.motes);
@@ -674,7 +884,8 @@ export function setTheme(themeId: string): void {
 }
 
 /** (Re)builds the decoration for a new session (or the title's idle sky). */
-export function prepareSession(config: { theme: string; seed: number }): void {
+export function prepareSession(config: { theme: string; seed: number }, mode: "title" | "flight" = "flight"): void {
+  setShowcase(mode === "title");
   if (!look) return;
   setTheme(config.theme);
   envSeed = config.seed;
@@ -722,6 +933,8 @@ export function render(prev: State | null, cur: State, alpha: number, dtRaw: num
 
   // Portrait: widen the field of view so the playable band stays visible.
   const aspect = width > 0 && height > 0 ? width / height : 16 / 9;
+  const showcase = presentation === "title" && (roostId !== null || birdId !== "breeze");
+  const showAbove = showcase && aspect < 0.95;
   const hFov = 2 * Math.atan(Math.tan((FRAMING.fov * PI / 180) / 2) * aspect) * 180 / PI;
   camera.fov = hFov < 62 ? 2 * Math.atan(Math.tan((62 * PI / 180) / 2) / aspect) * 180 / PI : FRAMING.fov;
   camera.aspect = aspect;
@@ -730,10 +943,15 @@ export function render(prev: State | null, cur: State, alpha: number, dtRaw: num
   // Bird: interpolated position, pose from velocity.
   const by = prev ? prev.bird.y + (cur.bird.y - prev.bird.y) * alpha : cur.bird.y;
   birdGroup.position.set(WORLD.birdX, by, 0);
+  birdGroup.scale.setScalar(showcase ? 1.64 : 1);
   birdGroup.rotation.z = Math.max(-0.9, Math.min(0.6, cur.bird.vy * 0.06));
+  if (roostGroup.visible) {
+    roostGroup.position.set(WORLD.birdX, by - 1.36, -1.25);
+    roostGroup.scale.setScalar(1.43);
+  }
   flapKick = Math.max(0, flapKick - dt * 3.2);
   flapPhase += dt * (4 + flapKick * 26);
-  const wingAngle = Math.sin(flapPhase) * (0.25 + flapKick * 0.85);
+  const wingAngle = Math.sin(flapPhase) * (showcase ? 0.18 : 0.25 + flapKick * 0.85);
   wingL.rotation.x = -wingAngle;
   wingR.rotation.x = wingAngle;
   if (cur.phase === "terminal" && cur.terminal && cur.terminal.reason !== "cleared") {
@@ -754,7 +972,10 @@ export function render(prev: State | null, cur: State, alpha: number, dtRaw: num
     if (!mesh) { mesh = makeGate(); gateMeshes.set(g.i, mesh); }
     const pg = prev ? prev.gates.find((p) => p.i === g.i) : null;
     const gx = pg ? pg.x + (g.x - pg.x) * alpha : g.x;
-    layoutGate(mesh, gx, gateGapY(cfg, g, cur.tick), gapHalf);
+    const geometry = gateSilhouette(cfg, g, cur.tick, gapHalf);
+    layoutGate(mesh, gx, geometry.gapY, geometry.gapHalf);
+    layoutSpikes(mesh, gx, geometry.gapY, geometry.gapHalf, geometry.spikeDepth);
+    layoutObstacle(mesh, geometry.drifter, gx - g.x, cur.tick);
     const near = !g.passed && g.x > WORLD.birdX - 1 && g.x < WORLD.birdX + 9;
     mesh.trimMat.emissiveIntensity = near ? nearGlow : 0.25;
   }
@@ -765,8 +986,9 @@ export function render(prev: State | null, cur: State, alpha: number, dtRaw: num
   updateGhostArc(cur);
 
   // Camera: damped follow, shake.
-  const targetY = Math.max(WORLD.floorY + 2, Math.min(WORLD.ceilY - 2, by));
-  camY += (targetY - camY) * Math.min(1, FRAMING.followStiffness * dt);
+  const targetY = showAbove ? by - Math.min(23, 9.4 / aspect) : Math.max(WORLD.floorY + 2, Math.min(WORLD.ceilY - 2, by));
+  if (showcase && calm) camY = targetY;
+  else camY += (targetY - camY) * Math.min(1, FRAMING.followStiffness * dt);
   let sx = 0, sy = 0;
   if (shake > 0 && !reducedMotion) {
     shake = Math.max(0, shake - dt * 2.4);
@@ -774,7 +996,8 @@ export function render(prev: State | null, cur: State, alpha: number, dtRaw: num
     sx = (fxRng() - 0.5) * s; sy = (fxRng() - 0.5) * s;
   }
   camera.position.set(FRAMING.cameraX + sx, camY + sy, FRAMING.cameraZ);
-  camera.lookAt(FRAMING.cameraX + FRAMING.lookAheadX, camY * 0.92, 0);
+  const lookX = showcase ? showAbove ? 1.2 : FRAMING.cameraX + (aspect > 2 ? 5.5 : 3.7) : FRAMING.cameraX + FRAMING.lookAheadX;
+  camera.lookAt(lookX, camY * 0.92, 0);
   // The key light follows the play band (snapped so shadow edges do not shimmer).
   const snap = Math.round(camY * 2) / 2;
   keyLight.target.position.set(2, snap, 0);

@@ -6,7 +6,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { codeKeys, audit } from './i18n-common.mjs';
-import { THEMES, LESSONS, CHALLENGES, PRACTICE_PRESETS, ACHIEVEMENTS, JOURNEY, scoreChaseContent, dailyContent } from '../js/content.js';
+import { THEMES, LESSONS, CHALLENGES, PRACTICE_PRESETS, ACHIEVEMENTS, JOURNEY, BIRDS, ROOSTS, SECRET_TRIALS,
+  scoreChaseContent, dailyContent, weeklyContent, weekendContent } from '../js/content.js';
 
 const ROOT = new URL('../', import.meta.url);
 const read = (p) => readFileSync(new URL(p, ROOT), 'utf8');
@@ -21,6 +22,12 @@ export function usedKeys() {
   for (const p of PRACTICE_PRESETS) { keys.add(p.name); keys.add(p.difficulty); }
   keys.add(scoreChaseContent('x').name);
   for (const a of ACHIEVEMENTS) { keys.add(a.name); keys.add(a.desc); }
+  for (const item of [...BIRDS, ...ROOSTS]) keys.add(item.name);
+  for (const cfg of [...SECRET_TRIALS, weeklyContent('2026-01-05'),
+    ...['02', '09', '16'].map(day => weekendContent(`2026-01-${day}`))]) {
+    keys.add(cfg.name);
+    if (cfg.blurb) keys.add(cfg.blurb);
+  }
   ['3', '2', '1'].forEach((k) => keys.delete(k));
   for (const k of [...keys]) if (k.startsWith('starhermit.')) keys.delete(k);
   return [...keys].sort();

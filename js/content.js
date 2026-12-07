@@ -119,6 +119,159 @@ function journeyStage(index) {
 export const JOURNEY = Array.from({ length: 40 }, (_, i) => journeyStage(i));
 
 /* ------------------------------------------------------------------ */
+/* Flock & timed flights                                               */
+/* ------------------------------------------------------------------ */
+
+export const FEATURED_VERSION = 2;
+
+export const BIRDS = [
+  { id: 'breeze', name: 'Breeze', shape: 'classic', unlock: null },
+  { id: 'sun-crest', name: 'Sun Crest', shape: 'crest', unlock: { type: 'gates', count: 10 } },
+  { id: 'ribbon-tail', name: 'Ribbon Tail', shape: 'tail', unlock: { type: 'gates', count: 35 } },
+  { id: 'roundwing', name: 'Roundwing', shape: 'round', unlock: { type: 'gates', count: 80 } },
+  { id: 'moon-kite', name: 'Moon Kite', shape: 'kite', unlock: { type: 'secret', id: 'secret-moon-kite' } },
+  { id: 'storm-petrel', name: 'Storm Petrel', shape: 'petrel', unlock: { type: 'weekend' } },
+  { id: 'sunskimmer', name: 'Sunskimmer', shape: 'skimmer', unlock: { type: 'weekend' } },
+  { id: 'velvet-swift', name: 'Velvet Swift', shape: 'swift', unlock: { type: 'weekend' } },
+];
+
+const ROOST_NAMES = ['Ember Branch', 'Sunlit Alcove', 'Violet Nest', 'Starlit Arch', 'Aurora Cradle'];
+export const ROOSTS = JOURNEY_THEMES.map((theme, index) => ({
+  id: theme,
+  theme,
+  name: ROOST_NAMES[index],
+  stageIds: JOURNEY.filter(stage => stage.theme === theme).map(stage => stage.id),
+}));
+
+export const SECRET_TRIALS = [{
+  id: 'secret-moon-kite', version: FEATURED_VERSION, seed: 205,
+  name: 'Moonlit Thread', mode: 'secret', theme: 'night', rollingStart: true,
+  unlockStage: 'journey-01', rewardBird: 'moon-kite',
+  blurb: 'You get one flap. Let the first gate approach, then tap.',
+  params: {
+    ...recipe(0), gravity: 9.2, lift: 7.5, speed: 12, speedRamp: 0, maxSpeed: 12,
+    gapHalf: 2.1, minGapHalf: 2.1, gapShrink: 0, gapRange: 4.5,
+    spacing: 4.7, gateCount: 3, moveLimit: 1, timeLimitTicks: 0,
+  },
+  goal: { type: 'gates', value: 3 },
+  parTicks: 0,
+}];
+
+const DAY_MS = 86_400_000;
+const WEEK_MS = 7 * DAY_MS;
+const MONDAY_EPOCH_MS = 4 * DAY_MS; // 1970-01-05, the first Monday after the epoch.
+
+// A Gregorian date computed from UTC days, including inside a server with no Date API.
+function utcDateKey(timeMs) {
+  const dayNumber = Math.floor(timeMs / DAY_MS);
+  const era = Math.floor(dayNumber / 146_097); // 400 years, including the full leap cycle.
+  let day = dayNumber - era * 146_097;
+  let year = 1970 + era * 400;
+  const leap = y => y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0);
+  while (day >= 365 + Number(leap(year))) day -= 365 + Number(leap(year++));
+  if (year < 0 || year > 9999) return null;
+  const months = [31, leap(year) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  let month = 0;
+  while (day >= months[month]) day -= months[month++];
+  return `${String(year).padStart(4, '0')}-${String(month + 1).padStart(2, '0')}-${String(day + 1).padStart(2, '0')}`;
+}
+
+const utcMidnight = key => `${key}T00:00:00.000Z`;
+const utcTime = value => value instanceof Date ? value.getTime() : typeof value === 'string' ? Date.parse(value) : value;
+const wrap = (index, length) => ((index % length) + length) % length;
+
+/** A stable Monday-to-Monday cohort number derived from an authoritative UTC clock. */
+export function weeklyPeriod(timeMs) {
+  return Number.isFinite(timeMs) && Math.abs(timeMs) <= 8.64e15
+    ? Math.floor((timeMs - MONDAY_EPOCH_MS) / WEEK_MS) : null;
+}
+
+/** The Date-free weekly recipe is shared with the score service. */
+export function weeklyRules(period) {
+  if (!Number.isSafeInteger(period)) return null;
+  const start = MONDAY_EPOCH_MS + period * WEEK_MS;
+  if (Math.abs(start) > 8.64e15) return null;
+  const dateKey = utcDateKey(start);
+  const endKey = utcDateKey(start + WEEK_MS);
+  if (!dateKey || !endKey) return null;
+  const seed = hashString(`weekly-v${FEATURED_VERSION}-${period}`);
+  const tier = 0.34 + (seed % 64) / 240;
+  return {
+    id: `weekly-${dateKey}`, version: FEATURED_VERSION, seed,
+    name: 'Weekly Flight', mode: 'weekly', ranked: true,
+    theme: THEME_IDS[wrap(period, THEME_IDS.length)],
+    dateKey, boardWeek: period, startsAt: utcMidnight(dateKey), endsAt: utcMidnight(endKey), continuousSpacing: true,
+    params: { ...recipe(tier), gateCount: 0, moveLimit: 0, timeLimitTicks: 0 },
+    hazards: { driftEvery: 4, spikeEvery: 5, spikeDepth: 0.32, driftRadius: 0.35 },
+    goal: { type: 'endless', value: 0 }, parTicks: 0,
+  };
+}
+
+export function weeklyContent(dateInput) {
+  return weeklyRules(weeklyPeriod(utcTime(dateInput)));
+}
+
+const WEEKEND_FLIGHTS = [
+  { name: 'Storm Lanterns', theme: 'night', rewardBird: 'storm-petrel', spacing: 6.9, speed: 5.2, driftEvery: 2, spikeEvery: 3 },
+  { name: 'Sunbreak Run', theme: 'day', rewardBird: 'sunskimmer', spacing: 8.3, speed: 5.7, driftEvery: 3, spikeEvery: 2 },
+  { name: 'Velvet Updraft', theme: 'dusk', rewardBird: 'velvet-swift', spacing: 7.1, speed: 5.3, driftEvery: 2, spikeEvery: 3 },
+];
+
+function weekendStart(period) {
+  return MONDAY_EPOCH_MS + period * WEEK_MS + 4 * DAY_MS;
+}
+
+/** Friday 00:00 UTC through the following Monday 00:00 UTC (exclusive). */
+export function weekendContent(dateInput) {
+  const now = utcTime(dateInput);
+  const period = weeklyPeriod(now);
+  if (period == null || now < weekendStart(period)) return null;
+  const start = weekendStart(period);
+  const dateKey = utcDateKey(start);
+  const endKey = utcDateKey(start + 3 * DAY_MS);
+  if (!dateKey || !endKey) return null;
+  const flight = WEEKEND_FLIGHTS[wrap(period, WEEKEND_FLIGHTS.length)];
+  const seed = hashString(`weekend-v${FEATURED_VERSION}-${period}`);
+  const gateCount = 8;
+  return {
+    id: `weekend-${dateKey}`, version: FEATURED_VERSION, seed,
+    name: flight.name, mode: 'weekend', theme: flight.theme, rewardBird: flight.rewardBird,
+    dateKey, startsAt: utcMidnight(dateKey), endsAt: utcMidnight(endKey), continuousSpacing: true,
+    blurb: 'Moths and thorns drift inside the gates. Watch the spikes along the openings.',
+    params: {
+      ...recipe(0.32), speed: flight.speed, spacing: flight.spacing, gapHalf: 3.2, minGapHalf: 2.7,
+      gapRange: 6.5, gateCount, moveLimit: 0, timeLimitTicks: 0,
+    },
+    hazards: {
+      driftEvery: flight.driftEvery, spikeEvery: flight.spikeEvery,
+      spikeDepth: 0.38, driftRadius: 0.36, driftAmplitude: 0.30,
+    },
+    goal: { type: 'gates', value: gateCount }, parTicks: 18 * TICKS_PER_SECOND,
+  };
+}
+
+/** Next opening at or after the given time, as an ISO UTC instant. */
+export function nextWeekendStart(dateInput) {
+  const now = utcTime(dateInput);
+  const period = weeklyPeriod(now);
+  if (period == null) return null;
+  const start = weekendStart(now > weekendStart(period) ? period + 1 : period);
+  const key = utcDateKey(start);
+  return key == null ? null : utcMidnight(key);
+}
+
+/** Restore a featured config using its canonical identifier, including past periods. */
+export function featuredContentById(id) {
+  if (typeof id !== 'string') return null;
+  const trial = SECRET_TRIALS.find(cfg => cfg.id === id);
+  if (trial) return trial;
+  const match = /^(weekly|weekend)-(\d{4}-\d{2}-\d{2})$/.exec(id);
+  if (!match) return null;
+  const cfg = (match[1] === 'weekly' ? weeklyContent : weekendContent)(utcMidnight(match[2]));
+  return cfg?.id === id ? cfg : null;
+}
+
+/* ------------------------------------------------------------------ */
 /* Learn: interactive lessons, one rule at a time                      */
 /* ------------------------------------------------------------------ */
 
@@ -348,7 +501,7 @@ export function validateContent(cfg) {
   if (p.gapHalf != null && p.gapHalf < 1.2 && p.gapHalf < 90) errors.push('gap-too-tight');
   if (p.minGapHalf != null && p.minGapHalf < 1.2 && p.minGapHalf < 90) errors.push('min-gap-too-tight');
   if (p.gateCount < 0) errors.push('negative-gate-count');
-  if (p.moveLimit > 0 && cfg.goal && cfg.goal.type === 'gates') {
+  if (p.moveLimit > 0 && cfg.goal && cfg.goal.type === 'gates' && cfg.rollingStart !== true) {
     // Soft-lock check: total aloft time from the move budget must cover the
     // time needed to travel to the final gate.
     const aloftPerFlap = flapAloftEstimate(p);
@@ -358,7 +511,7 @@ export function validateContent(cfg) {
   // Bounded duration: finite modes must terminate.
   const finite = (p.gateCount > 0) || (p.timeLimitTicks > 0) ||
     (cfg.goal && ['gates', 'score', 'survive', 'flaps'].includes(cfg.goal.type) && cfg.goal.value > 0);
-  if (!finite && cfg.mode !== 'practice' && cfg.mode !== 'chase') errors.push('unbounded-duration');
+  if (!finite && cfg.mode !== 'practice' && cfg.mode !== 'chase' && cfg.mode !== 'weekly') errors.push('unbounded-duration');
   // Reachability heuristic: gap oscillation must not exceed vertical space.
   const halfRange = (p.gapRange || 0) / 2 + (p.oscAmp || 0);
   if (halfRange > 8.5) errors.push('gap-out-of-bounds');
@@ -379,8 +532,9 @@ function flapAloftEstimate(p) {
 export function validateAll() {
   const report = [];
   const all = [
-    ...LESSONS, ...JOURNEY, ...CHALLENGES, ...PRACTICE_PRESETS,
+    ...LESSONS, ...JOURNEY, ...CHALLENGES, ...PRACTICE_PRESETS, ...SECRET_TRIALS,
     scoreChaseContent('validation'), dailyContent('2026-01-01'),
+    weeklyContent('2026-01-05'), ...[2, 9, 16].map(day => weekendContent(`2026-01-${String(day).padStart(2, '0')}`)),
   ];
   for (const cfg of all) {
     const r = validateContent(cfg);

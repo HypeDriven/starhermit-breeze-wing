@@ -373,6 +373,19 @@
         }
       }
     },
+    ".hud-dark-sky": {
+      "text": {
+        "color": "#fff8ea",
+        "shadow": {
+          "y": 1,
+          "color": "#141e32e6"
+        },
+        "stroke": {
+          "width": 1,
+          "color": "#141e32"
+        }
+      }
+    },
     ".hud-btn": {
       "background": "#fffcf68c",
       "border": {

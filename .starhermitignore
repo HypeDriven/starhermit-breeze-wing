@@ -4,9 +4,11 @@ tests/
 tools/
 server.js
 data/
+out/
 test-results/
 knownissues.md
 spec.md
+todo.md
 
 # Monolith locale tables. The game loads assets/l10n/<kind>/<locale>.json.
 assets/localization/common.json

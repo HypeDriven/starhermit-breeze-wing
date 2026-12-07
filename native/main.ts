@@ -23,7 +23,8 @@ import { onAction, onPointerButton, onTouch, primaryPointer, vibrate } from "sta
 import * as ui from "starhermit:ui";
 import { onPlayerChange, onSessionEnded } from "starhermit:platform";
 import { Phase, TerminalReason, ActionType, TICKS_PER_SECOND } from "../js/rules.js";
-import { JOURNEY, LESSONS, CHALLENGES, PRACTICE_PRESETS, ACHIEVEMENTS, BUILD, dailyContent, scoreChaseContent } from "../js/content.js";
+import { JOURNEY, LESSONS, CHALLENGES, PRACTICE_PRESETS, ACHIEVEMENTS, BUILD, BIRDS, ROOSTS, SECRET_TRIALS, dailyContent, nextWeekendStart, scoreChaseContent, weeklyContent, weekendContent } from "../js/content.js";
+import { birdUnlocked, roostUnlocked } from "../js/collection.js";
 import { GameSession } from "../js/session.js";
 import * as audio from "./audio.ts";
 import { N, T, cfgName } from "./i18n.ts";
@@ -40,14 +41,15 @@ export type State = render.State & {
   streak: number; bestStreak: number; centeredPasses: number; flapsUsed: number; invalidActions: number;
   config: { params: Record<string, number>; goal: { type: string; value: number }; parTicks: number; [k: string]: unknown };
 };
-export type ScreenName = "title" | "setup" | "journey" | "countdown" | "pause" | "results" | "help" | "settings" | "achievements" | "boards" | "away";
+export type ScreenName = "title" | "setup" | "journey" | "countdown" | "pause" | "results" | "help" | "settings" | "achievements" | "boards" | "away" |
+  "collection" | "special";
 export type AppState = "boot" | "title" | "mode-setup" | "mode-select" | "countdown" | "active" | "paused" | "results";
 export interface SetupOption { id: string; name: string; desc: () => string; config: Cfg }
 export interface ResultsView {
   s: State; won: boolean; extras: string[]; cfg: Cfg; earned: { key: string; name: string; desc: string }[];
   next: Cfg | null; nextLabel: string | null; lb: { pending?: boolean; posted?: boolean; rank?: number | null } | null;
 }
-export type BoardTab = "global" | "friends" | "local";
+export type BoardTab = "global" | "friends" | "local" | "weekly";
 
 const INVALID_TEXT: Record<string, string> = {
   "no-moves-remaining": N("No flaps left — glide it in!"),
@@ -69,9 +71,11 @@ export const app = {
   /** The screen Help / Settings return to. */
   returnTo: "title" as ScreenName | null,
   pendingConfig: null as Cfg,
-  setup: null as { blurb: () => string; options: SetupOption[] | null; selected: string | null } | null,
+  setup: null as { blurb: () => string; options: SetupOption[] | null; selected: string | null; back: "title" | "special" } | null,
   results: null as ResultsView | null,
   board: { tab: "global" as BoardTab, entries: null as platform.BoardRow[] | null, note: "" },
+  collectionTab: "birds" as "birds" | "roosts",
+  collectionBack: "title" as "title" | "results",
   countdownText: null as string | null,
   countdownPrompt: null as (() => string) | null,
   tapHint: false,
@@ -111,6 +115,44 @@ export function showScreen(name: ScreenName | null): void {
   if (!name || name === "countdown") ui.setFocus(null);
 }
 export function dailyDone(): boolean { return !!progress().best[dailyContent(platform.now()).id]; }
+export const activeWeekly = (): Cfg => weeklyContent(platform.now());
+export const activeWeekend = (): Cfg => weekendContent(platform.now());
+export function nextWeekendLabel(): string {
+  return T("Opens {date} at 00:00 UTC", { date: nextWeekendStart(platform.now())!.slice(0, 10) });
+}
+export function secretAvailable(): boolean {
+  return JOURNEY.some(cfg => progress().journey[cfg.id]?.cleared);
+}
+export function equippedAppearance(): { bird: string; roost: string } {
+  const p = progress();
+  const bird = BIRDS.find(entry => entry.id === p.appearance.bird);
+  const roost = ROOSTS.find(entry => entry.id === p.appearance.roost);
+  return { bird: bird && birdUnlocked(bird, p) ? bird.id : BIRDS[0]!.id,
+    roost: roost && roostUnlocked(roost, p) ? roost.id : "" };
+}
+function refreshAppearance(): void {
+  const { bird, roost } = equippedAppearance();
+  render.setCosmetics(bird, roost || null);
+}
+export function chooseAppearance(kind: "bird" | "roost", id: string): void {
+  const p = progress();
+  const allowed = kind === "bird" ? birdUnlocked(BIRDS.find(bird => bird.id === id), p)
+    : !id || roostUnlocked(ROOSTS.find(roost => roost.id === id), p);
+  if (!allowed) return;
+  p.appearance = { ...p.appearance, [kind]: id, changedAt: Math.max(Date.now(), p.appearance.changedAt + 1) };
+  refreshAppearance();
+  platform.saveProgress();
+}
+export function openCollection(): void {
+  app.collectionBack = app.screen === "results" ? "results" : "title";
+  app.collectionTab = "birds";
+  showScreen("collection");
+}
+export function closeCollection(): void {
+  if (app.collectionBack === "results" && app.results) showScreen("results");
+  else toTitle();
+}
+export function openSpecial(): void { app.appState = "mode-select"; showScreen("special"); }
 
 export function toTitle(): void {
   app.appState = "title";
@@ -121,18 +163,35 @@ export function toTitle(): void {
   audio.stopAmbience();
   audio.setPaused(false);
   idle = null;
+  refreshAppearance();
   showScreen("title");
 }
 
 /** blurb: a function returning localized text (re-run each frame, so it follows a language change). */
-export function openSetup(cfg: Cfg, blurb?: string | (() => string), options?: SetupOption[]): void {
+export function openSetup(cfg: Cfg, blurb?: string | (() => string), options?: SetupOption[], back: "title" | "special" = "title"): void {
   app.pendingConfig = cfg;
   app.appState = "mode-setup";
   app.setup = {
     blurb: typeof blurb === "function" ? blurb : () => (blurb ? T(blurb) : ""),
-    options: options ?? null, selected: options && options.length ? options[0]!.id : null,
+    options: options ?? null, selected: options && options.length ? options[0]!.id : null, back,
   };
   showScreen("setup");
+}
+export function closeSetup(): void {
+  if (app.setup?.back === "special") openSpecial();
+  else toTitle();
+}
+export function openWeekly(): void {
+  const cfg = activeWeekly();
+  if (cfg) openSetup(cfg, () => T("Fly the same endless sky through Sunday. Best score wins."));
+}
+export function openWeekend(): void {
+  const cfg = activeWeekend();
+  if (cfg) openSetup(cfg, () => T(cfg.blurb || N("Fly the weekend sky to earn its bird.")), undefined, "special");
+}
+export function openSecret(id: string): void {
+  const cfg = SECRET_TRIALS.find(cfg => cfg.id === id);
+  if (cfg && secretAvailable()) openSetup(cfg, () => T(cfg.blurb), undefined, "special");
 }
 export function pickSetupOption(id: string): void {
   const v = app.setup;
@@ -183,17 +242,25 @@ export function closeOverlay(): void {
 }
 export function openAchievements(): void { app.appState = "mode-select"; showScreen("achievements"); }
 export function openBoards(): void { app.appState = "mode-select"; showScreen("boards"); loadBoard("global"); }
+let boardRequest = 0;
 export function loadBoard(tab: BoardTab): void {
   const b = app.board;
+  const request = ++boardRequest;
   b.tab = tab;
+  const weekly = tab === "weekly" ? activeWeekly() : null;
   const local = (note: string): void => { b.entries = progress().localBoard.map((e: Cfg) => ({ name: e.name, score: e.score, you: !!e.you })); b.note = note; };
   if (tab === "local") { local(N("Scores from this device. Casual — verified boards require sign-in.")); return; }
   if (tab === "friends" && !platform.signedIn()) { local(N("Offline — showing this device's scores. Sign in for global boards.")); return; }
   b.entries = null;
   b.note = "";
-  void platform.fetchLeaderboard(tab === "friends", (name) => T("You ({name})", { name })).then((rows) => {
-    if (b.tab !== tab) return;
-    if (rows === null) local(N("Board unavailable right now — showing local scores."));
+  void platform.fetchLeaderboard(tab === "friends", (name) => T("You ({name})", { name }), weekly ? "weekly-breeze" : "high-score").then((rows) => {
+    if (boardRequest !== request) return;
+    if (rows === null && weekly) {
+      const score = progress().weeklyBests[weekly.id];
+      b.entries = score == null ? [] : [{ name: platform.displayName() ?? T("Guest"), score, you: true }];
+      b.note = N("Weekly board unavailable — showing your score for this week.");
+    } else if (rows === null) local(N("Board unavailable right now — showing local scores."));
+    else if (weekly) { b.entries = rows; b.note = N("Shared weekly sky. The board resets Monday at 00:00 UTC."); }
     else { b.entries = rows; b.note = tab === "friends" ? N("Friends only — high scores from Daily Breeze and Score Chase.") : N("High scores from Daily Breeze and Score Chase."); }
   });
 }
@@ -212,6 +279,13 @@ let prevState: State | null = null;
 
 export function beginRound(): void {
   const cfg = app.pendingConfig;
+  if (!cfg) return;
+  if ((cfg.mode === "weekly" || cfg.mode === "weekend") && Date.parse(cfg.endsAt) <= platform.now().getTime()) {
+    if (cfg.mode === "weekly") openWeekly();
+    else openSpecial();
+    toast(T("That flight window has closed."));
+    return;
+  }
   // Keep the RAW content config for this round: the rules state only holds
   // the normalized config (normalizeConfig drops content metadata such as
   // dateKey, index, lesson), but progression, results and ranked posting
@@ -230,6 +304,7 @@ export function beginRound(): void {
   finished = null;
   finishLeft = -1;
   idle = null;
+  refreshAppearance();
   render.prepareSession(cfg);
   render.setAssistArc(settings.assistArc);
   audio.reseed(cfg.seed);
@@ -242,7 +317,7 @@ export function beginRound(): void {
   app.tapHint = false;
   showScreen("countdown");
   announce(T("{name}. Get ready.", { name: cfgName(cfg) }));
-  app.countdownPrompt = () => T(cfg.lesson ? cfg.lesson.prompt : N("Flap to take off!"));
+  app.countdownPrompt = () => T(cfg.rollingStart ? N("Let the first gate approach, then flap once.") : cfg.lesson ? cfg.lesson.prompt : N("Flap to take off!"));
   countdownLeft = COUNT_STEP * COUNTDOWN.length;
   countdownIndex = -1;
   goLeft = 0;
@@ -272,7 +347,7 @@ function startFlight(): void {
   app.countdownText = null;
   app.countdownPrompt = null;
   showScreen(null);
-  app.tapHint = app.touchSeen && !cfg.lesson;
+  app.tapHint = app.touchSeen && !cfg.lesson && !cfg.rollingStart;
   if (cfg.lesson) {
     announce(T(cfg.lesson.prompt));
     toast(T(cfg.lesson.prompt), 5);
@@ -288,7 +363,12 @@ function onSessionEvents(events: render.RulesEvent[], state: State): void {
   render.onEvents(events, state);
   for (const e of events) {
     switch (e.type) {
-      case "flap": audio.event("flap"); haptic(8); app.tapHint = false; break;
+      case "flap":
+        audio.event("flap");
+        haptic(8);
+        app.tapHint = false;
+        if (state.config.id === LESSONS[0].id && state.flapsUsed === 1) toast(T("Flap again to stay above the sea."), 5);
+        break;
       case "start": audio.event("start"); break;
       case "pass":
         audio.event("pass");
@@ -372,6 +452,7 @@ function finishRound(): void {
   app.tapHint = false;
   const won = !!(s.terminal && s.terminal.reason === TerminalReason.CLEARED);
   const cfg = roundConfig || s.config;
+  if (cfg.id === LESSONS[0].id) shownToast?.dismiss();
   const { extras, earned, lbRound } = progressRound(s, won, cfg);
   let nextCfg: Cfg = null, nextLabel: string | null = null;
   if (cfg.mode === "journey" && won && cfg.index + 1 < JOURNEY.length) {
@@ -385,7 +466,9 @@ function finishRound(): void {
   if (lbRound && platform.signedIn()) {
     const res = app.results;
     res.lb = { pending: true };
-    void platform.postLeaderboard(lbRound.score).then((r) => { res.lb = r; });
+    const posting = cfg.mode === "weekly" ? platform.postWeeklyLeaderboard(cfg.boardWeek, session.envelope, lbRound.score)
+      : platform.postLeaderboard(lbRound.score);
+    void posting.then((r) => { res.lb = r; });
   }
   showScreen("results");
   audio.setMusicIntensity(0.2);
@@ -397,6 +480,8 @@ function finishRound(): void {
 function progressRound(s: State, won: boolean, cfg: Cfg): { extras: string[]; earned: { key: string; name: string; desc: string }[]; lbRound: { score: number } | null } {
   const p = progress();
   const extras: string[] = [];
+  const birdsBefore = new Set(BIRDS.filter(bird => birdUnlocked(bird, p)).map(bird => bird.id));
+  const roostsBefore = new Set(ROOSTS.filter(roost => roostUnlocked(roost, p)).map(roost => roost.id));
   p.totalRuns += 1;
   p.totalGates += s.gatesPassed;
   const dayKey = platform.now().toISOString().slice(0, 10);
@@ -412,14 +497,20 @@ function progressRound(s: State, won: boolean, cfg: Cfg): { extras: string[]; ea
     if (won && (!rec.bestTicks || s.tick < rec.bestTicks)) rec.bestTicks = s.tick;
     p.journey[cfg.id] = rec;
   }
-  if (["daily", "chase", "practice", "challenge"].includes(cfg.mode)) {
+  if (["daily", "chase", "practice", "challenge", "weekly", "weekend", "secret"].includes(cfg.mode)) {
     if ((p.best[cfg.id] || 0) < s.score.total) {
       const hadBest = (p.best[cfg.id] || 0) > 0;
       p.best[cfg.id] = s.score.total;
-      if (cfg.mode === "daily" || cfg.mode === "chase") extras.push(N("New personal best!"));
+      if (cfg.mode === "daily" || cfg.mode === "chase" || cfg.mode === "weekly") extras.push(N("New personal best!"));
       // Sting only when an existing best is beaten; a first score is not a record.
       if (hadBest && s.score.total > 0) audio.event("best");
     }
+  }
+  if (cfg.mode === "weekly" && s.terminal) {
+    p.weeklyBests[cfg.id] = Math.max(p.weeklyBests[cfg.id] ?? 0, s.score.total);
+  }
+  if (won && (cfg.mode === "secret" || cfg.mode === "weekend") && BIRDS.some(bird => bird.id === cfg.rewardBird)) {
+    p.birdAwards[cfg.rewardBird] = true;
   }
   // Device board entry for the ranked modes.
   if ((cfg.mode === "daily" || cfg.mode === "chase") && s.terminal) {
@@ -429,6 +520,13 @@ function progressRound(s: State, won: boolean, cfg: Cfg): { extras: string[]; ea
   }
   // Achievements (idempotent unlocks).
   const earned: { key: string; name: string; desc: string }[] = [];
+  for (const bird of BIRDS) {
+    if (birdUnlocked(bird, p) && !birdsBefore.has(bird.id)) earned.push({ key: bird.id, name: bird.name, desc: "" });
+  }
+  for (const roost of ROOSTS) {
+    if (roostUnlocked(roost, p) && !roostsBefore.has(roost.id)) earned.push({ key: roost.id, name: roost.name, desc: "" });
+  }
+  if (earned.length) audio.event("achievement");
   const unlock = (key: string): void => {
     if (p.achievements[key]) return;
     p.achievements[key] = new Date().toISOString();
@@ -453,6 +551,7 @@ export function continueAway(): void {
   const snap = app.awaySnap;
   if (!snap) { toTitle(); return; }
   prevState = snap.state as State;
+  refreshAppearance();
   resume();
 }
 export function restartAway(): void {
@@ -465,6 +564,7 @@ function showAway(snap: GameSession): void {
   snap.onEvent((events: render.RulesEvent[], state: State) => onSessionEvents(events, state));
   roundConfig = snap.rawConfig || snap.config;
   prevState = snap.state as State;
+  refreshAppearance();
   render.prepareSession(snap.config);
   audio.startAmbience(roundConfig.theme);
   audio.setPaused(true);
@@ -488,6 +588,8 @@ onAction((e) => {
       else if (app.appState === "paused" && app.screen === "pause") resume();
       else if (app.appState === "paused" && (app.screen === "help" || app.screen === "settings")) showScreen("pause");
       else if (app.screen === "help" || app.screen === "settings") closeOverlay();
+      else if (app.screen === "collection") closeCollection();
+      else if (app.screen === "setup") closeSetup();
       else if (app.screen && app.screen !== "title" && app.screen !== "away" && app.screen !== "countdown") toTitle();
       break;
     case "undo":
@@ -554,6 +656,10 @@ onStart(() => {
 });
 onPreferencesChange(() => applySettings());
 platform.onSettingsChange(() => applySettings());
+platform.onProgressMerged(() => {
+  if (!session || app.screen === "collection") refreshAppearance();
+  if (app.screen === "boards" && app.board.tab === "weekly") loadBoard("weekly");
+});
 onSessionEnded(() => { toast(T("starhermit.signedOut"), 4); });
 onPlayerChange(() => undefined);
 onSuspend(() => {
@@ -605,12 +711,13 @@ onRender(__l10nRender((alpha) => {
     // Frozen sim, gentle cosmetic motion continues.
     render.render(s.state as State, s.state as State, 1, frameDt * 0.2, f.width, f.height);
   } else {
-    // The title's idle sky: today's daily scene, no input.
+    // The title's idle sky: today's daily scene without static gates at the edge.
     if (!idle) {
       const g = new GameSession(dailyContent(platform.now()));
-      render.prepareSession(g.config);
-      idle = { state: g.state as State };
+      render.prepareSession(g.config, "title");
+      idle = { state: { ...(g.state as State), gates: [] } };
     }
+    render.setShowcase(app.screen === "title");
     idle.state = { ...idle.state, tick: idle.state.tick + 1 };
     render.render(idle.state, idle.state, 1, frameDt, f.width, f.height);
   }

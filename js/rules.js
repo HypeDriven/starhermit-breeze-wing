@@ -70,7 +70,9 @@ export function hashString(str) {
  *             gateCount (0 = endless), oscAmp, oscFreq, gapRange,
  *             moveLimit (0 = none), timeLimitTicks (0 = none) },
  *   goal: { type: 'gates'|'score'|'survive'|'endless', value },
- *   parTicks }
+ *   parTicks, rollingStart?, continuousSpacing?,
+ *   hazards?: { driftEvery, spikeEvery, spikeDepth, driftRadius,
+ *               driftAmplitude, driftFrequency } }
  */
 export function normalizeConfig(cfg) {
   const p = cfg.params || {};
@@ -95,7 +97,7 @@ export function normalizeConfig(cfg) {
   const goal = cfg.goal && typeof cfg.goal === 'object'
     ? { type: String(cfg.goal.type || 'endless'), value: Math.max(0, Math.floor(num(cfg.goal.value, 0))) }
     : { type: 'endless', value: 0 };
-  return {
+  const config = {
     id: String(cfg.id || 'unnamed'),
     version: Math.max(1, Math.floor(num(cfg.version, 1))),
     seed: (typeof cfg.seed === 'number' ? cfg.seed : hashString(String(cfg.seed ?? 'breeze'))) >>> 0,
@@ -108,6 +110,25 @@ export function normalizeConfig(cfg) {
     goal,
     parTicks: Math.max(0, Math.floor(num(cfg.parTicks, 0))),
   };
+  if (cfg.rollingStart === true) config.rollingStart = true;
+  if (cfg.continuousSpacing === true) config.continuousSpacing = true;
+  const hazards = cfg.hazards;
+  if (hazards && typeof hazards === 'object') {
+    const interval = (value) => Math.max(0, Math.floor(num(value, 0)));
+    const driftEvery = interval(hazards.driftEvery);
+    const spikeEvery = interval(hazards.spikeEvery);
+    if (driftEvery || spikeEvery) {
+      config.hazards = {
+        driftEvery,
+        spikeEvery,
+        spikeDepth: Math.max(0, num(hazards.spikeDepth, 0.40)),
+        driftRadius: Math.max(0.05, Math.min(WORLD.gateHalfWidth, num(hazards.driftRadius, 0.40))),
+        driftAmplitude: Math.max(0, num(hazards.driftAmplitude, 0.32)),
+        driftFrequency: Math.max(0, num(hazards.driftFrequency, 0.04)),
+      };
+    }
+  }
+  return config;
 }
 
 /* ------------------------------------------------------------------ */
@@ -137,6 +158,34 @@ export function currentGapHalf(cfg, passedCount) {
   return Math.max(cfg.params.minGapHalf, g);
 }
 
+/** The same gate geometry is used for drawing and collision. Distances are in world units. */
+export function gateSilhouette(cfg, gate, tick, gapHalf = currentGapHalf(cfg, 0)) {
+  const gapY = gateGapY(cfg, gate, tick);
+  const hazards = cfg.hazards;
+  let spikeDepth = 0;
+  let drifter = null;
+  if (hazards) {
+    const number = gate.i + 1;
+    if (hazards.spikeEvery && number % hazards.spikeEvery === 0) {
+      spikeDepth = Math.min(hazards.spikeDepth ?? 0.40, Math.max(0, gapHalf - WORLD.birdRadius - 0.10));
+    }
+    if (hazards.driftEvery && number % hazards.driftEvery === 0) {
+      const radius = hazards.driftRadius ?? 0.40;
+      const travel = Math.max(0, gapHalf - spikeDepth - radius);
+      const amplitude = Math.min(hazards.driftAmplitude ?? 0.32, travel * 0.45);
+      const alternate = Math.floor(gate.i / hazards.driftEvery) % 2 === 0;
+      const drift = amplitude * Math.sin((hazards.driftFrequency ?? 0.04) * tick + gate.oscPhase);
+      drifter = {
+        x: gate.x,
+        y: gapY + (alternate ? 1 : -1) * (travel - amplitude + drift),
+        radius,
+        kind: alternate ? 'moth' : 'thorn',
+      };
+    }
+  }
+  return { gapY, gapHalf, spikeDepth, drifter };
+}
+
 /** Current scroll speed. */
 export function currentSpeed(cfg, passedCount) {
   return Math.min(cfg.params.maxSpeed, cfg.params.speed + cfg.params.speedRamp * passedCount);
@@ -156,6 +205,8 @@ export const TerminalReason = Object.freeze({
   FLOOR: 'floor',
   CEILING: 'ceiling',
   GATE: 'gate',
+  SPIKES: 'spikes',
+  DRIFTER: 'drifter',
   CLEARED: 'cleared',        // all gates passed / goal reached
   MOVE_LIMIT: 'move-limit',  // ran out of flaps and fell
   TIME_UP: 'time-up',
@@ -176,7 +227,7 @@ export function createSession(rawCfg) {
     rulesVersion: RULES_VERSION,
     config: cfg,
     tick: 0,
-    phase: Phase.READY,
+    phase: cfg.rollingStart ? Phase.ACTIVE : Phase.READY,
     terminal: null, // { reason, tick } once terminal
     bird: { y: 0, vy: 0 },
     gates,
@@ -314,7 +365,9 @@ export function step(state) {
   const endless = p.gateCount === 0;
   const furthest = gates.length ? gates[gates.length - 1].x : -Infinity;
   if ((endless || nextGateIndex < p.gateCount) && furthest < WORLD.spawnX) {
-    gates.push(makeGate(cfg, rng, nextGateIndex));
+    const gate = makeGate(cfg, rng, nextGateIndex);
+    if (cfg.continuousSpacing) gate.x = gates.length ? furthest + p.spacing : WORLD.spawnX;
+    gates.push(gate);
     nextGateIndex += 1;
   }
   // Despawn behind.
@@ -347,10 +400,15 @@ export function step(state) {
   for (const g of gates) {
     const overlapX = Math.abs(g.x - WORLD.birdX) < WORLD.gateHalfWidth + WORLD.birdRadius;
     if (overlapX && !g.passed) {
-      const gapY = gateGapY(cfg, g, tick);
-      const dy = y - gapY;
-      if (Math.abs(dy) > gapHalf - WORLD.birdRadius) {
+      const { gapY, spikeDepth, drifter } = gateSilhouette(cfg, g, tick, gapHalf);
+      const dy = Math.abs(y - gapY);
+      const paintedClearance = gapHalf - WORLD.birdRadius;
+      if (dy > paintedClearance) {
         terminal = terminal || TerminalReason.GATE;
+      } else if (spikeDepth > 0 && dy >= paintedClearance - spikeDepth) {
+        terminal = terminal || TerminalReason.SPIKES;
+      } else if (drifter && Math.hypot(drifter.x - WORLD.birdX, drifter.y - y) <= drifter.radius + WORLD.birdRadius) {
+        terminal = terminal || TerminalReason.DRIFTER;
       }
     }
     if (!g.passed && g.x + WORLD.gateHalfWidth < WORLD.birdX - WORLD.birdRadius) {
@@ -507,7 +565,8 @@ export function runReplay(envelope) {
   let mismatch = null;
   const hashMap = new Map((envelope.hashes || []).map((h) => [h.tick, h.hash]));
   for (const cmd of cmds) {
-    if (!Number.isInteger(cmd.tick) || cmd.tick < state.tick || cmd.tick > state.tick + 60 * 60 * 60) {
+    if (!Number.isInteger(cmd.tick) || cmd.tick < state.tick || cmd.tick > state.tick + 60 * 60 * 60 ||
+        (state.phase === Phase.READY && cmd.tick > state.tick)) {
       return { state, ok: false, mismatch: 'bad-command-tick' };
     }
     while (state.tick < cmd.tick && state.phase !== Phase.TERMINAL) {

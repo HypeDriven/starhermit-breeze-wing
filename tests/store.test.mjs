@@ -35,6 +35,35 @@ test('write→load round-trip preserves data and checksum', () => {
   assert.equal(loaded.doc.settings.graphicsTier, 'high');
 });
 
+test('dated save checksums remain valid when new progression fields are absent', () => {
+  const storage = memStorage();
+  const old = defaultSave();
+  old.progress.totalGates = 35;
+  delete old.progress.birdAwards;
+  delete old.progress.appearance;
+  delete old.progress.weeklyBests;
+  writeSave(storage, old);
+  const loaded = loadSave(storage);
+  assert.equal(loaded.status, 'loaded');
+  assert.equal(loaded.doc.progress.totalGates, 35);
+  assert.deepEqual(loaded.doc.progress.birdAwards, {});
+  assert.deepEqual(loaded.doc.progress.weeklyBests, {});
+});
+
+test('cloud merge unions bird awards and keeps the latest outfit and best weekly score', () => {
+  const device = defaultSave();
+  const incoming = defaultSave();
+  device.progress.birdAwards['moon-kite'] = true;
+  incoming.progress.birdAwards['velvet-swift'] = true;
+  incoming.progress.appearance = { bird: 'velvet-swift', roost: '', changedAt: 100 };
+  device.progress.weeklyBests['weekly-2026-11-30'] = 280;
+  incoming.progress.weeklyBests['weekly-2026-11-30'] = 240;
+  const result = mergeSaves(device, incoming).progress;
+  assert.deepEqual(result.birdAwards, { 'moon-kite': true, 'velvet-swift': true });
+  assert.deepEqual(result.appearance, incoming.progress.appearance);
+  assert.deepEqual(result.weeklyBests, { 'weekly-2026-11-30': 280 });
+});
+
 test('corrupted checksum resets cleanly and preserves evidence', () => {
   const s = memStorage();
   const doc = defaultSave();

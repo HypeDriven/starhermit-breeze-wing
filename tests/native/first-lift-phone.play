@@ -1,0 +1,32 @@
+# A fresh guest sees the timing hint after takeoff and uses it to clear First Lift on retry.
+# viewport 390x844
+until 350 =Play
+frames 40
+touch =Play
+until 120 First Lift
+expect flap 3 times
+save first-lift-phone-setup
+touch =Start
+frames 170
+quick-touch 195 500
+until 120 Flap again to stay above the sea.
+save first-lift-phone-in-flight
+until 480 You met the sea.
+expect Flap again to stay above the sea.
+expect 1 / 3 flaps
+save first-lift-phone-retry-hint
+touch =Retry
+frames 170
+quick-touch 195 500
+frames 42
+quick-touch 195 500
+frames 36
+quick-touch 195 500
+until 200 Clear skies!
+expect Lesson complete!
+expect Next lesson
+expect 3 / 3 flaps
+frames 24
+save first-lift-phone-results
+touch =Menu
+until 120 =Play

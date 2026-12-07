@@ -35,17 +35,21 @@ import * as draw from "starhermit:draw";
 import * as ui from "starhermit:ui";
 import { createImageBitmap, OffscreenCanvas } from "starhermit:canvas";
 import { requestSignIn } from "starhermit:platform";
-import { ACHIEVEMENTS, JOURNEY } from "../js/content.js";
+import { ACHIEVEMENTS, JOURNEY, LESSONS } from "../js/content.js";
 import { PALETTES } from "../js/migrate.js";
 import { TICKS_PER_SECOND } from "../js/rules.js";
 import { N, T, cfgName } from "./i18n.ts";
 import * as audio from "./audio.ts";
 import * as platform from "./platform.ts";
+import { BIRDS, ROOSTS, SECRET_TRIALS } from "../js/content.js";
+import { birdUnlocked, roostUnlocked } from "../js/collection.js";
 import {
   app, closeOverlay, continueAway, dailyDone, leaveRound, loadBoard, next, openAchievements, openBoards,
   openChallenges, openChase, openDaily, openJourney, openLearn, openOverlay, openPlay, openPractice, openSetup,
   pause, pickSetupOption, progress, replayTutorial, restartAway, resume, retry, roundConfig, session, settings,
-  beginRound, toTitle, toast, undo, type Cfg, type ScreenName, type State,
+  activeWeekend, beginRound, chooseAppearance, closeCollection, closeSetup, equippedAppearance, nextWeekendLabel,
+  openCollection, openSecret, openSpecial, openWeekly, openWeekend, secretAvailable, toTitle, toast, undo,
+  type BoardTab, type Cfg, type ScreenName, type State,
 } from "./main.ts";
 
 // ------------------------------------------------------------------ layout
@@ -198,6 +202,8 @@ function firstLabel(name: ScreenName): string | null {
     case "help": case "achievements": return T("Back");
     case "settings": return T("Color palette");
     case "boards": return T("Global");
+    case "collection": return T("Birds");
+    case "special": return T("Back");
     case "away": return T("Continue flight");
     default: return null;
   }
@@ -224,6 +230,8 @@ function drawScreensImmediate(): void {
     case "settings": settingsScreen(L); break;
     case "achievements": achievementsScreen(L); break;
     case "boards": boardsScreen(L); break;
+    case "collection": collectionScreen(L); break;
+    case "special": specialScreen(L); break;
     case "away": awayScreen(L); break;
     default: break;
   }
@@ -258,30 +266,37 @@ function hud(L: Layout): void {
   const moves = cfg.params.moveLimit! > 0 ? Math.max(0, cfg.params.moveLimit! - st.flapsUsed) : null;
   const timeLeft = goal.type === "survive" && goal.value > 0 ? `${Math.max(0, Math.ceil((goal.value - st.tick) / TICKS_PER_SECOND))}s` : null;
   const left = !!settings.leftHanded;
-  const scoreCls = ["hud-score", ...(short ? ["hud-score-short"] : L.narrow ? ["hud-score-compact"] : [])];
-  const scoreW = Math.max(textWidth(String(st.score.total), scoreCls), st.streak >= 2 ? textWidth(bare(T("✦ streak ×{n}", { n: st.streak })), "hud-streak") + 20 : 0);
+  const darkSky = cfg.theme === "dusk" || cfg.theme === "night" || cfg.theme === "aurora";
+  const skyClass = darkSky ? ["hud-dark-sky"] : [];
+  const progressCls = ["hud-progress", ...skyClass];
+  const streakCls = ["hud-streak", ...skyClass];
+  const scoreCls = ["hud-score", ...(short ? ["hud-score-short"] : L.narrow ? ["hud-score-compact"] : []), ...skyClass];
+  const scoreW = Math.max(textWidth(String(st.score.total), scoreCls), st.streak >= 2 ? textWidth(bare(T("✦ streak ×{n}", { n: st.streak })), streakCls) + 20 : 0);
   const sideW = Math.max(80, (L.lw - pad.x * 2 - scoreW - 16) / 2);
 
   // Objective and progress (the left column; the right with the left-handed layout).
   ui.place("hud-info", { anchor: left ? "top-end" : "top-start", x: pad.x, y: pad.y }, () => {
-    para(cfgName(roundConfig || cfg), sideW, "hud-objective", "hud-objective", false);
-    para(progressText, sideW, "hud-progress", "hud-progress");
+    para(cfgName(roundConfig || cfg), sideW, ["hud-objective", ...skyClass], "hud-objective");
+    para(progressText, sideW, progressCls, "hud-progress");
   }, { spacing: 2, align: left ? "end" : "start" });
   // Score and streak.
   ui.place("hud-center", { anchor: "top", y: pad.y }, () => {
     ui.style(...__l10nStyle(scoreCls)).id("hud-score").label(String(st.score.total));
     if (st.streak >= 2) {
       ui.row("hud-streak-row", () => {
-        glyph("sparkle", 14, "#d94f2b");
-        ui.style(__l10nStyle("hud-streak")).id("hud-streak").label(bare(T("✦ streak ×{n}", { n: st.streak })));
+        glyph("sparkle", 14, darkSky ? "#ffd7a3" : "#d94f2b");
+        ui.style(...__l10nStyle(streakCls)).id("hud-streak").label(bare(T("✦ streak ×{n}", { n: st.streak })));
       }, { spacing: 4, align: "center" });
     }
   }, { align: "center", spacing: 0 });
   // Flaps left, time left, Undo, Pause.
   ui.place("hud-actions", { anchor: left ? "top-start" : "top-end", x: pad.x, y: pad.y }, () => {
-    if (moves !== null) para(T("Flaps left: {n}", { n: moves }), sideW, "hud-progress", "hud-moves");
+    if (moves !== null) para(T("Flaps left: {n}", { n: moves }), sideW, progressCls, "hud-moves");
     if (timeLeft !== null) {
-      ui.row("hud-time", () => { glyph("clock", 14, "#44566b"); ui.style(__l10nStyle("hud-progress")).id("hud-time").label(timeLeft); }, { spacing: 4, align: "center" });
+      ui.row("hud-time", () => {
+        glyph("clock", 14, darkSky ? "#fff8ea" : "#44566b");
+        ui.style(...__l10nStyle(progressCls)).id("hud-time").label(timeLeft);
+      }, { spacing: 4, align: "center" });
     }
     if (s.canUndo && app.appState === "active") {
       if (ui.style(__l10nStyle("btn"), __l10nStyle("btn-ghost"), __l10nStyle("hud-btn")).id("btn-undo").button(T("Undo"))) { undo(); ui.setFocus(null); }
@@ -297,7 +312,7 @@ function hud(L: Layout): void {
 }
 
 // ------------------------------------------------------------------ screens
-interface ScreenOpts { title?: boolean; center?: boolean; art?: (w: number) => void }
+interface ScreenOpts { title?: boolean; center?: boolean; art?: (w: number) => void; reserveTop?: number }
 /** A screen: the scrim over the sky with its panel centred (a bottom sheet at ≤ 700 px, the title
  * excepted); a body taller than the room scrolls while the footer's buttons stay below it. */
 function screen(key: string, L: Layout, maxW: number, body: (w: number) => void, footer: ((w: number) => void) | null, opts: ScreenOpts = {}): void {
@@ -306,7 +321,8 @@ function screen(key: string, L: Layout, maxW: number, body: (w: number) => void,
   const width = sheet ? L.lw : Math.max(220, Math.min(maxW, L.lw - 24));
   const padX = compact ? 18 : 26, padY = compact ? 14 : 22;
   const inner = width - padX * 2;
-  const avail = sheet ? L.lh * 0.78 : L.lh - (L.shortLand ? 16 : 48);
+  const reserve = opts.reserveTop ?? 0;
+  const avail = sheet ? L.lh * 0.78 : L.lh - (L.shortLand ? 16 : 48) - reserve;
   const fH = footer ? (lastHeight.get(`${key}:f`) ?? 56) + 12 : 0;
   const artH = opts.art ? (lastHeight.get(`${key}:a`) ?? 0) : 0;
   const bodyMax = Math.max(64, avail - padY * 2 - fH - artH);
@@ -331,7 +347,7 @@ function screen(key: string, L: Layout, maxW: number, body: (w: number) => void,
           lastHeight.set(`${key}:f`, r.height / L.sc);
         }
       }, { style: styles, width, spacing: 12, align: opts.center ? "center" : "start", padding: { top: padY, bottom: padY, start: padX, end: padX } });
-    }, { width: L.lw, height: L.lh, align: "center", justify: sheet ? "end" : "center" });
+    }, { width: L.lw, height: L.lh, padding: { top: reserve }, align: "center", justify: sheet ? "end" : "center" });
   }, { style: "screen", width: L.lw, height: L.lh });
 }
 function h2(text: string, id: string): void { ui.style(__l10nStyle("h2")).id(id).heading(text); }
@@ -340,8 +356,10 @@ function actions(key: string, list: Btn[], w: number, align: "start" | "center" 
 
 function titleScreen(L: Layout): void {
   const short = L.shortLand || L.lh < 640;
+  const appearance = equippedAppearance();
+  const showcase = L.narrow && !L.shortLand && (appearance.bird !== BIRDS[0]!.id || !!appearance.roost);
   screen("title", L, (L.wide ? 32 : 30) * REM, (w) => {
-    emblemWidget(short ? 64 : 108);
+    if (!showcase) emblemWidget(short ? 64 : 108);
     ui.row("title-logo", () => {
       const cls = short ? "game-logo-compact" : null;
       ui.style(__l10nStyle("game-logo"), __l10nStyle(cls)).id("logo-1").label("Breeze");
@@ -371,6 +389,9 @@ function titleScreen(L: Layout): void {
       card("btn-journey", T("Journey"), T("{n} / {total} stages", { n: cleared, total: JOURNEY.length }), openJourney);
     }, { spacing: 10, align: "stretch" });
     flow("title-nav", [
+      { id: "btn-weekly", text: T("Weekly Flight"), act: openWeekly },
+      { id: "btn-special", text: T("Special flights"), act: openSpecial },
+      { id: "btn-collection", text: T("Collection"), act: openCollection },
       { id: "btn-learn", text: T("Learn"), act: openLearn },
       { id: "btn-practice", text: T("Practice"), act: openPractice },
       { id: "btn-challenge", text: T("Challenges"), act: openChallenges },
@@ -403,7 +424,7 @@ function titleScreen(L: Layout): void {
       if (pic) ui.widget("", { role: "none", size: { width: 24, height: 24 }, draw: (r) => { draw.image(pic, r.x, r.y, r.width, r.height); } });
       para(chip, w - (pic ? 30 : 0), "profile-chip", "profile-chip", true);
     }, { spacing: 6, align: "center" });
-  }, null, { title: true, center: true });
+  }, null, { title: true, center: true, reserveTop: showcase ? Math.min(152, L.lh * 0.23) : 0 });
 }
 
 function setupScreen(L: Layout): void {
@@ -421,6 +442,9 @@ function setupScreen(L: Layout): void {
     if (cfg.goal.type === "endless") bits.push(T("endless flight — best score wins"));
     if (p.moveLimit > 0) bits.push(T("only {n} flaps allowed", { n: p.moveLimit }));
     if (p.oscAmp > 0) bits.push(T("moving gates"));
+    if (cfg.hazards?.spikeEvery) bits.push(T("spike lips"));
+    if (cfg.hazards?.driftEvery) bits.push(T("drifting obstacles"));
+    if (cfg.endsAt) bits.push(T("Ends {date} at 00:00 UTC", { date: cfg.endsAt.slice(0, 10) }));
     const expected = cfg.parTicks > 0 ? cfg.parTicks / TICKS_PER_SECOND
       : cfg.goal.type === "survive" ? cfg.goal.value / TICKS_PER_SECOND
       : cfg.goal.type === "gates" ? (p.spacing * (cfg.goal.value + 2)) / Math.max(1, p.speed) : 0;
@@ -462,7 +486,7 @@ function setupScreen(L: Layout): void {
   }, (w) => {
     actions("setup-actions", [
       { id: "btn-setup-start", text: T("Start"), style: ["btn", "btn-primary"], act: beginRound },
-      { id: "btn-setup-back", text: T("Back"), style: ["btn", "btn-ghost"], act: toTitle },
+      { id: "btn-setup-back", text: T("Back"), style: ["btn", "btn-ghost"], act: closeSetup },
     ], w);
   });
 }
@@ -541,39 +565,28 @@ function resultsScreen(L: Layout): void {
     const reasonKey: Record<string, string> = {
       floor: N("You met the sea."), ceiling: N("You clipped the sky."), gate: N("A gate edge caught your wing."),
       "move-limit": N("Out of flaps — so close!"), "time-up": N("Time ran out."),
+      spikes: N("A spike clipped your wing."), drifter: N("You hit a drifting obstacle."),
       cleared: cfg.mode === "learn" ? N("Lesson complete!") : N("Every gate threaded."), abandon: N("You headed home early."),
     };
+    const firstLift = cfg.id === LESSONS[0].id;
     const parts = [T(reasonKey[s.terminal ? s.terminal.reason : "abandon"]!)];
+    if (firstLift && s.terminal?.reason === "floor") parts.push(T("Flap again to stay above the sea."));
     parts.push(...res.extras.map((e) => T(e)));
     const best = progress().best[cfg.id];
     if (best) parts.push(T("Best here: {n}", { n: best }));
     para(parts.join(" "), w, "blurb", "results-sub");
-    const rows: [string, string, number][] = [
-      [T("Gates passed"), String(s.gatesPassed), s.score.gates],
-      [T("Centered bonuses"), String(s.centeredPasses), s.score.center],
-      [T("Streak bonuses"), T("best ×{n}", { n: s.bestStreak }), s.score.streak],
-      [T("Time bonus"), "", s.score.time],
-    ];
-    const ptsW = Math.max(56, textWidth(String(s.score.total), "bd-total") + 12);
-    const midW = Math.max(48, ...rows.map((r) => textWidth(r[1], "bd-td") + 10));
-    const thW = w - ptsW - midW - 8;
-    ui.grid("breakdown", () => {
-      for (const [th, td, pts] of rows) {
-        para(th, thW, "bd-th");
-        ui.style(__l10nStyle("bd-td")).label(td);
-        ui.style(__l10nStyle("bd-pts")).label(String(pts));
-      }
-      ui.gridRow("bd-total-row").style(__l10nStyle("bd-total")).label(T("Total"));
-      ui.style(__l10nStyle("bd-td")).label("");
-      ui.style(__l10nStyle("bd-total"), __l10nStyle({ text: { align: "end" } })).id("bd-total").label(String(s.score.total));
-    }, { columns: [{ width: thW }, { width: midW }, { fr: 1, align: "end" }], gap: 0, width: w });
+    if (firstLift) {
+      para(T("{n} / {total} flaps", { n: s.flapsUsed, total: cfg.goal.value }), w, "blurb", "results-first-lift-flaps");
+    } else {
+      scoreBreakdown(s, w);
+    }
     if (res.earned.length) {
       ui.row("results-achievements", () => {
         glyph("medal", 18, GOLD);
         para(T("Unlocked: {list}", { list: res.earned.map((a) => T(a.name)).join(" · ") }), w - 52, null, "earned-text");
       }, { style: "earned", spacing: 6, align: "center", width: w });
     }
-    para(T(cfg.ranked ? "Ranked round — replay recorded for verification." : "Unranked — practice never affects rating."), w, "blurb", "results-board");
+    if (!firstLift) para(T(cfg.ranked ? "Ranked round — replay recorded for verification." : "Unranked — practice never affects rating."), w, "blurb", "results-board");
     if (res.lb) {
       const lb = res.lb;
       para(lb.pending ? T("starhermit.leaderboardPosting") : !lb.posted ? T("starhermit.leaderboardNotPosted")
@@ -585,9 +598,34 @@ function resultsScreen(L: Layout): void {
       const label = res.nextLabel === "journey" ? `${T("Next: {name}", { name: cfgName(res.next) })} →` : `${T("Next lesson")} →`;
       list.push({ id: "btn-next", text: label, act: next });
     }
+    if (res.earned.some(({ key }) => BIRDS.some(bird => bird.id === key) || ROOSTS.some(roost => roost.id === key))) {
+      list.push({ id: "btn-new-collection", text: T("Collection"), act: openCollection });
+    }
     list.push({ id: "btn-results-menu", text: T("Menu"), style: ["btn", "btn-ghost"], act: toTitle });
     actions("results-actions", list, w);
   }, showArt ? { art: (pw) => horizonWidget(pw, L.narrow ? 96 : 120) } : {});
+}
+
+function scoreBreakdown(s: State, w: number): void {
+  const rows: [string, string, number][] = [
+    [T("Gates passed"), String(s.gatesPassed), s.score.gates],
+    [T("Centered bonuses"), String(s.centeredPasses), s.score.center],
+    [T("Streak bonuses"), T("best ×{n}", { n: s.bestStreak }), s.score.streak],
+    [T("Time bonus"), "", s.score.time],
+  ];
+  const ptsW = Math.max(56, textWidth(String(s.score.total), "bd-total") + 12);
+  const midW = Math.max(51, ...rows.map((r) => textWidth(r[1], "bd-td") + 14));
+  const thW = w - ptsW - midW - 18;
+  ui.grid("breakdown", () => {
+    for (const [th, td, pts] of rows) {
+      para(th, thW, "bd-th");
+      ui.style(__l10nStyle("bd-td")).label(td);
+      ui.style(__l10nStyle("bd-pts")).label(String(pts));
+    }
+    ui.gridRow("bd-total-row").style(__l10nStyle("bd-total")).label(T("Total"));
+    ui.style(__l10nStyle("bd-td")).label("");
+    ui.style(__l10nStyle("bd-total"), __l10nStyle({ text: { align: "end" } })).id("bd-total").label(String(s.score.total));
+  }, { columns: [{ width: thW }, { width: midW }, { fr: 1, align: "end" }], gap: { row: 2, column: 8 }, width: w });
 }
 
 /** An action's keys as the Help cards show them (Space / ↑ / W), from the player's bindings. */
@@ -714,8 +752,8 @@ function boardsScreen(L: Layout): void {
   const b = app.board;
   screen("boards", L, (L.wide ? 32 : 30) * REM, (w) => {
     h2(T("Leaderboards"), "boards-heading");
-    const tab = (id: "global" | "friends" | "local", text: string): Btn => ({ id: `board-${id}`, text, style: ["btn", "btn-tab"], selected: b.tab === id, act: () => loadBoard(id) });
-    flow("board-tabs", [tab("global", T("Global")), tab("friends", T("Friends")), tab("local", T("This device"))], w);
+    const tab = (id: BoardTab, text: string): Btn => ({ id: `board-${id}`, text, style: ["btn", "btn-tab"], selected: b.tab === id, act: () => loadBoard(id) });
+    flow("board-tabs", [tab("global", T("Global")), tab("weekly", T("Weekly")), tab("friends", T("Friends")), tab("local", T("This device"))], w);
     if (b.note) para(T(b.note), w, "blurb", "board-note");
     ui.column("board-list", () => {
       if (b.entries === null) return;
@@ -731,8 +769,73 @@ function boardsScreen(L: Layout): void {
       });
     }, { spacing: 0, width: w });
   }, (w) => {
-    actions("boards-actions", [{ id: "btn-boards-back", text: T("Back"), style: ["btn", "btn-ghost"], act: toTitle }], w);
+    actions("boards-actions", [
+      { id: "btn-boards-back", text: T("Back"), style: ["btn", "btn-ghost"], act: toTitle },
+      ...(b.tab === "weekly" ? [{ id: "btn-weekly-board-fly", text: T("Fly this week"), act: openWeekly }] : []),
+    ], w);
   });
+}
+
+function detailCard(id: string, label: string, desc: string, width: number, act: () => void, selected = false, disabled = false): void {
+  button({ id, text: label, act, selected, disabled, style: ["btn", "setup-option"], face: () => {
+    ui.column(`${id}-details`, () => {
+      para(label, width - 40, "setup-option-title");
+      para(desc, width - 40, "setup-option-sub");
+    }, { spacing: 2, align: "start" });
+  } }, width);
+}
+
+function specialScreen(L: Layout): void {
+  const weekend = activeWeekend();
+  const secret = secretAvailable();
+  screen("special", L, 31 * REM, (w) => {
+    h2(T("Special flights"), "special-heading");
+    if (weekend) {
+      const bird = BIRDS.find(entry => entry.id === weekend.rewardBird);
+      const desc = bird ? T("Clear the weekend sky to earn {bird}.", { bird: T(bird.name) }) : T("This weekend’s special sky.");
+      detailCard("weekend-sky", cfgName(weekend), desc, w, openWeekend);
+    } else {
+      detailCard("weekend-sky", T("Weekend skies"), nextWeekendLabel(), w, () => undefined, false, true);
+    }
+    for (const trial of SECRET_TRIALS) {
+      detailCard(`trial-${trial.id}`, secret ? cfgName(trial) : T("Hidden trial"),
+        secret ? T(trial.blurb) : T("Clear a Journey stage to discover the one-flap trial."), w,
+        () => openSecret(trial.id), false, !secret);
+    }
+  }, (w) => actions("special-actions", [{ id: "special-back", text: T("Back"), act: toTitle }], w));
+}
+
+function collectionScreen(L: Layout): void {
+  const p = progress(), current = equippedAppearance();
+  screen("collection", L, 31 * REM, (w) => {
+    h2(T("Collection"), "collection-heading");
+    flow("collection-tabs", [
+      { id: "collection-birds", text: T("Birds"), selected: app.collectionTab === "birds", act: () => { app.collectionTab = "birds"; } },
+      { id: "collection-roosts", text: T("Roosts"), selected: app.collectionTab === "roosts", act: () => { app.collectionTab = "roosts"; } },
+    ], w);
+    if (app.collectionTab === "birds") {
+      for (const bird of BIRDS) {
+        const unlocked = birdUnlocked(bird, p), selected = current.bird === bird.id;
+        const title = !unlocked && bird.unlock?.type === "secret" ? T("Hidden bird") : T(bird.name);
+        let desc = T("Tap to wear this bird.");
+        if (selected) desc = T("Equipped");
+        else if (!unlocked && bird.unlock?.type === "gates") desc = T("Pass {n} gates across your flights.", { n: bird.unlock.count ?? 0 });
+        else if (!unlocked && bird.unlock?.type === "secret") desc = T("Clear the one-flap trial.");
+        else if (!unlocked) desc = T("Clear its weekend sky.");
+        detailCard(`bird-${bird.id}`, title, desc, w, () => chooseAppearance("bird", bird.id), selected, !unlocked);
+      }
+    } else {
+      detailCard("roost-none", T("Open sky"), current.roost ? T("Display the bird without a perch.") : T("Equipped"), w,
+        () => chooseAppearance("roost", ""), !current.roost);
+      for (const roost of ROOSTS) {
+        const unlocked = roostUnlocked(roost, p), selected = current.roost === roost.id;
+        const cleared = roost.stageIds.filter(id => p.journey[id]?.cleared).length;
+        const desc = selected ? T("Equipped") : unlocked ? T("Show this perch on the title.")
+          : T("Clear its Journey block ({n}/{total}).", { n: cleared, total: roost.stageIds.length });
+        detailCard(`roost-${roost.id}`, T(roost.name), desc, w, () => chooseAppearance("roost", roost.id), selected, !unlocked);
+      }
+    }
+  }, (w) => actions("collection-actions", [{ id: "collection-back", text: T("Back"), act: closeCollection }], w));
 }
 
 function awayScreen(L: Layout): void {

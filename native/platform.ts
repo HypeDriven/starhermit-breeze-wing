@@ -19,7 +19,7 @@
 //   submitScores did).
 import type { JsonValue } from "starhermit:engine";
 import { OffscreenCanvas } from "starhermit:canvas";
-import { avatar, serverNow, serverTime, inviteLink as fetchInviteLink, leaderboards, onPlayerChange, player, profile, type Leaderboard } from "starhermit:platform";
+import { avatar, connectGame, serverNow, serverTime, inviteLink as fetchInviteLink, leaderboards, onPlayerChange, player, profile, sessions, type GameSocket, type Leaderboard } from "starhermit:platform";
 import { saves, settings as store, localStorage as engineStorage } from "starhermit:storage";
 import * as M from "../js/migrate.js";
 
@@ -171,7 +171,7 @@ export function inviteLink(): string | null { return player() ? invite : null; }
 function refreshPlayer(): void {
   invite = null;
   avatarImage = null;
-  board = null;
+  boards.clear();
   const me = player();
   if (!me) return;
   fetchInviteLink().then((u) => { invite = u; }, () => { invite = null; });
@@ -190,21 +190,24 @@ function refreshPlayer(): void {
 onPlayerChange(() => refreshPlayer());
 
 // --- the StarHermit leaderboards -------------------------------------------------------------
-let board: Leaderboard | null = null;
-async function highScoreBoard(): Promise<Leaderboard | null> {
-  if (board) return board;
+const boards = new Map<string, Leaderboard>();
+async function findBoard(key: string): Promise<Leaderboard | null> {
+  const cached = boards.get(key);
+  if (cached) return cached;
   const list = await leaderboards.list();
-  board = list.find((b) => b.key === "high-score") ?? list[0] ?? null;
-  return board;
+  const found = list.find((b) => b.key === key) ?? (key === "high-score" ? list[0] : undefined);
+  if (!found) return null;
+  boards.set(key, found);
+  return found;
 }
 export interface BoardRow { name: string; score: number; you: boolean }
 /** The Leaderboards screen's rows (the first 50, names from the players' profiles when signed in; the player's own "You (name)"), or null when unavailable. */
-export async function fetchLeaderboard(friendsOnly: boolean, youLabel: (name: string) => string): Promise<BoardRow[] | null> {
+export async function fetchLeaderboard(friendsOnly: boolean, youLabel: (name: string) => string, key = "high-score"): Promise<BoardRow[] | null> {
   const me = player();
   // Guests read the global board too (a public read); friends need a player.
   if (!me && friendsOnly) return null;
   try {
-    const b = await highScoreBoard();
+    const b = await findBoard(key);
     if (!b) return null;
     const page = await leaderboards.entries(b.id, { pageSize: 50, ...(friendsOnly ? { friendsOnly: true, scope: "friends" } : {}) });
     return await Promise.all(page.items.map(async (e) => {
@@ -219,6 +222,90 @@ export async function fetchLeaderboard(friendsOnly: boolean, youLabel: (name: st
 
 /** Signed in only: post a finished ranked round's total through score-script.js; { posted, rank }. Never rejects. */
 export async function postLeaderboard(total: number): Promise<{ posted: boolean; rank: number | null }> {
-  const r = await leaderboards.submitScore("high-score", Math.max(0, Math.round(total)));
-  return { posted: r.accepted, rank: r.rank };
+  try {
+    const r = await leaderboards.submitScore("high-score", Math.max(0, Math.round(total)));
+    return { posted: r.accepted, rank: r.rank };
+  } catch { return { posted: false, rank: null }; }
+}
+
+interface WeeklyReplay {
+  commands: { tick: number; type: string }[];
+  result: { tick: number; reason: string } | null;
+}
+const sleep = (ms: number): Promise<void> => new Promise(resolve => { setTimeout(resolve, ms); });
+
+function waitForOpen(socket: GameSocket): Promise<void> {
+  if (socket.state === "open") return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const settle = (ok: boolean): void => {
+      clearTimeout(timer);
+      open();
+      stopped();
+      if (ok) resolve();
+      else reject(new Error("Weekly board connection unavailable"));
+    };
+    const open = socket.on("open", () => settle(true));
+    const stopped = socket.on("stopped", () => settle(false));
+    const timer = setTimeout(() => settle(false), 9000);
+  });
+}
+
+function weeklyExchange(socket: GameSocket, command: JsonValue, type: string, seq: number): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const settle = (ok: boolean): void => {
+      clearTimeout(timer);
+      game();
+      error();
+      stop();
+      if (ok) resolve();
+      else reject(new Error("Weekly board submission stopped"));
+    };
+    const game = socket.on("game", (data) => {
+      if (data && typeof data === "object" && !Array.isArray(data) && data.type === type && data.seq === seq) settle(true);
+    });
+    const error = socket.on("error", () => settle(false));
+    const stop = socket.on("stopped", () => settle(false));
+    const timer = setTimeout(() => settle(false), 8000);
+    if (!socket.sendCommand(command)) settle(false);
+  });
+}
+
+/** Submit bounded batches to the platform so the week's canonical replay verifies even long flights. */
+export async function postWeeklyLeaderboard(period: number, envelope: WeeklyReplay, score: number): Promise<{ posted: boolean; rank: number | null }> {
+  const notPosted = { posted: false, rank: null };
+  const me = player(), result = envelope.result;
+  if (!me || !result || !Number.isSafeInteger(period)) return notPosted;
+  let socket: GameSocket | null = null;
+  let id: string | null = null;
+  let posted = false;
+  try {
+    const board = await findBoard("weekly-breeze");
+    if (!board || board.resetSchedule !== "weekly") return notPosted;
+    id = await sessions.practice();
+    socket = connectGame(id);
+    await waitForOpen(socket);
+    await weeklyExchange(socket, { type: "weekly-start", period, seq: 0 }, "weekly-ready", 0);
+    const taps = [...new Set(envelope.commands.filter(c => c.type === "flap").map(c => c.tick))];
+    let nextTap = 0, from = 0, seq = 0;
+    do {
+      await sleep(58);
+      const to = Math.min(result.tick, from + 180);
+      const final = to === result.tick;
+      const flaps: number[] = [];
+      while (nextTap < taps.length && taps[nextTap]! < to) flaps.push(taps[nextTap++]!);
+      seq++;
+      await weeklyExchange(socket, { type: "weekly-step", seq, from, to, flaps, final,
+        ...(final ? { abandon: result.reason === "abandon", score } : {}) }, final ? "weekly-posted" : "weekly-progress", seq);
+      from = to;
+      if (final) break;
+    } while (from < result.tick);
+    posted = true;
+    const page = await leaderboards.entries(board.id, { pageSize: 100 });
+    return { posted, rank: page.items.find(row => row.userId === me.userId)?.rank ?? null };
+  } catch {
+    return { posted, rank: null };
+  } finally {
+    socket?.close();
+    if (id && !posted) void sessions.leave(id).catch(() => undefined);
+  }
 }

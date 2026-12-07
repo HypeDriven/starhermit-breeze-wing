@@ -14,7 +14,7 @@ points, but the middle of the gate is where streaks and scores are made.
 | Genre | One-button arcade flight (gravity + impulse lift, scrolling gates), solo |
 | Players | 1; asynchronous comparison through daily and score-chase leaderboards |
 | Session length | 20–90 s per round; a sitting is typically 3–10 rounds (5–15 min) |
-| Platforms | StarHermit engine script game (engine 1.55.0, host API 1.55): natively in the StarHermit client and in browsers through the engine's web runtime; landscape and portrait |
+| Platforms | StarHermit engine script game (engine 1.58.0, host API 1.58): natively in the StarHermit client and in browsers through the engine's web runtime; landscape and portrait |
 | Rendering | `starhermit:scene` (three.js-shaped) procedural 3D sky under a `starhermit:ui` shell; no image textures in the scene; post effects chosen by the runtime's graphics level (§13 Graphics) |
 | Simulation | The runtime's fixed 60 Hz steps, deterministic, seeded; rules run identically in the engine and Node |
 
@@ -22,7 +22,7 @@ points, but the middle of the gate is where streaks and scores are made.
 
 | Path | Role |
 |---|---|
-| `starhermit.txt` | Manifest: `launch=index.html`, `engine.entry=native/main.ts`, `engine.version=1.55.0`, `engine.minor=55`, capabilities `platform,storage,clipboard`, the five `control.*` actions with their gamepad defaults |
+| `starhermit.txt` | Manifest: `launch=index.html`, `engine.entry=native/main.ts`, `engine.version=1.58.0`, `engine.minor=58`, capabilities `platform,storage,clipboard`, the five `control.*` actions with their gamepad defaults |
 | `index.html`, `starhermit-files.json` | The engine's web loader and file index, written by `npm run package` (never edited by hand) |
 | `native/main.ts` | Entry module: app state machine, fixed-step round, countdown, flap / undo / pause, progression and achievements, safe snapshot, input routing, lifecycle |
 | `native/screens.ts` | Every screen and the HUD in `starhermit:ui` (immediate mode), layouts by window size, drawn glyphs, the title emblem and results horizon art |
@@ -201,6 +201,9 @@ tier ≥ 0.35.
 | Practice | Calm Skies (tier 0.1), Breezy (0.5), Tempest (0.9); endless | Until crash / leave | No | Undo allowed (HUD button, `U`); never affects boards |
 | Challenges | Frugal Wings (8 gates, 18 flaps), Tailwind Sprint (12 gates, speed 7.2, par 747 ticks), Needle Threader (10 tight moving gates), Sky Marathon (survive 60 s of restless gates), Perfect Line (8 gates) | per row | No | Personal bests stored per id |
 | Score Chase | `chase-<hex seed>` from `sky-YYYY-MM-DD`, tier 0.55, endless | Until crash | Yes → `high-score` | Setup blurb names the seed to share |
+| Weekly Flight | One shared seeded endless course with drifting hazards and spiked gate edges | Until crash | Yes → `weekly-breeze` | The board resets Monday at 00:00 UTC |
+| Hidden trial | Moonlit Thread opens after a Journey clear | Pass three gates with one flap | No | Awards Moon Kite |
+| Weekend skies | Rotating eight-gate courses from Friday 00:00 to Monday 00:00 UTC | Pass all gates before the event ends | No | Clearing a course awards its bird |
 
 Progression is a local save (`store.js`): `lessons`, `journey[stageId] {cleared, bestScore,
 bestTicks}`, `best[contentId]`, `achievements[key] = ISO time`, `daysPlayed[]`, `localBoard[]`
@@ -208,6 +211,10 @@ bestTicks}`, `best[contentId]`, `achievements[key] = ISO time`, `daysPlayed[]`, 
 idempotent, evaluated after every round): `first_clear`, `mechanic_mastery` (all lessons),
 `streak_5`, `journey_half` (20 stages), `journey_master` (40), `long_term` (7 distinct days),
 `daily_first`, `centurion` (100 gates in one run).
+
+Collection unlocks Sun Crest, Ribbon Tail, and Roundwing after 10, 35, and 80 lifetime
+gates. Every cleared Journey theme block earns a title-screen roost. Earned birds and
+roosts can be equipped from Collection. Appearance does not affect flight.
 
 ## 6. Controls and interaction
 
@@ -396,10 +403,10 @@ controls, accessibility) and the bug-report and crash paths; the game sees only 
 | Profile | Yes | `player().displayName` and `avatar()` (cut to a circle) in the profile chip with the save's sync state |
 | Cloud save | Yes | The engine save (`saves`, schema 1) is `{ v: 1, progress }`, on the device and in the account slot; another device's save arriving is merged in (`mergeProgress`: every lesson, achievement and played day from both sides, a stage cleared on either side stays cleared with the higher best and faster time, the higher best per mode, the larger totals, both device boards without duplicates); `onConflict` answers with the same merge. The browser build's slot (`game:<slug>`, the SDK's zipped `save.json`) shows as foreign: its progress is merged with this device's and saved over it with `replaceForeign` |
 | Settings | Yes | The game's own settings (`colorPalette`, `leftHanded`, `assistArc`, `haptics`) are `settings` (`game.<key>`, synced with the account); the browser build's per-player keys are imported where the game still has them and removed; volumes, mute, graphics, reduced motion, high contrast, larger text, telemetry consent and `ui.language` belong to the runtime now |
-| Server time | Yes | `serverTime()` at start, then `serverNow()` gives the Daily Breeze day, the Score Chase seed day and the played-days record; offline the device's UTC date is used and the Daily setup says so |
-| Leaderboards | Yes | One board, `high-score`. Signed in, every finished Daily Breeze or Score Chase round posts its total through `score-script.js` (a practice session carrying `{ type: 'result', scores }`), and the results show "Leaderboard rank: #N" (or posted / not posted). The Leaderboards screen reads the board's entries (guests read the global board too; Friends needs a player), with players' display names (own row "You (name)"); when unreachable it shows this device's board |
+| Server time | Yes | `serverTime()` at start, then `serverNow()` resolves daily seeds, the weekly board, weekend availability, and played days. Offline play uses device UTC |
+| Leaderboards | Yes | Daily Breeze and Score Chase share `high-score`. Weekly Flight uses `weekly-breeze`, declared with a Monday UTC reset in the board configuration. The server replays weekly flap inputs with the active week's course before accepting a score. Guests can view public boards. Unreachable boards show saved local results |
 | Achievements | Local | Unlocked and stored in the progress (cloud-saved); no platform unlock |
-| Game script | Yes | `score-script.js` (unchanged). `server.js` stays the local dev server (replay-validated scores) |
+| Game script | Yes | `npm run package` builds `score-script.js` from the weekly handler and shared rules. The local `server.js` also validates weekly replays |
 | Rooms, matchmaking, chat, voice, replays | No | Solo game |
 
 ## 13. Technical architecture
@@ -430,7 +437,7 @@ controls, accessibility) and the bug-report and crash paths; the game sees only 
   `renderer.grade` (display space: S-curve, +14 % saturation, cool shadows / warm highlights,
   vignette 0.2), `renderer.antialias`.
 
-  The runtime's graphics level (Options › Graphics: Auto or a level) sets the shadows and their map
+  The runtime's graphics level sets the shadows and their map
   size, bloom resolution, grade and anti-aliasing (`levelSettings()`); its quality tier keys the
   art, and the counts scale with the level's particle budget against the tier's anchor (at most
   4×). At the anchors: Low — Lambert materials, no shadows, bloom or grade, plain sky and surfaces, 6 islands /
@@ -486,7 +493,7 @@ profile is guided by lesson prompts; ranked rounds post once.
   past the furthest gate, so from the fifth gate on the gaps between gates grow (Journey stage 1's
   tenth gate arrives about 74 s in, against a 22 s par) and endless modes thin out. Shipped
   behaviour kept unchanged by the port (the replay validator and server share it).
-- The Leaderboards screen shows one `high-score` board for Daily Breeze and Score Chase together.
+- Daily Breeze and Score Chase share the `high-score` board.
 - Score Chase always uses the day's default seed (`sky-YYYY-MM-DD`); there is no seed field.
 - Challenge "Perfect Line" declares `goalExtra {centeredPasses: 5}` but the rules ignore it.
 - The browser build's Conflict screen (choose device / cloud / merge) is gone: the engine's save
@@ -512,9 +519,11 @@ The string tables include complete regional variants for `fr-BE`, `de-BE`, `en-S
 
 Cosmetic particle emitters use native GPU particles with automatic CPU fallback on devices or graphics tiers without GPU particle support.
 
-## Engine 1.55.0
+## Engine 1.58.0
 
-Browser play uses the StarHermit 1.55.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
+Browser play uses the StarHermit 1.58.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Directional sun shadows use contact-hardening PCSS penumbras (`shadow.penumbra`) whenever shadows are enabled on the active graphics level (scaled by the level's penumbra sample budget), with automatic ray-traced shadows on supported Vulkan devices and mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
+
+Options › Graphics offers Auto and Custom. Auto uses the runtime's timed WebGPU frames when available and steadies resolution through hitches that scaling cannot fix. Custom lets players reduce individual effects from the game's base graphics level. Breeze Wing continues to choose its art and particle budgets from that base level.
 
 The help screen replays through retained native UI while its contents, options, layout and key bindings are unchanged.
 

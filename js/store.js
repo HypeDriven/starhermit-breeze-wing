@@ -37,6 +37,9 @@ export function defaultSave() {
       localBoard: [],                  // [{name, score, date, contentId, seed}] capped
       totalGates: 0,
       totalRuns: 0,
+      birdAwards: {},
+      appearance: { bird: 'breeze', roost: '', changedAt: 0 },
+      weeklyBests: {},
     },
   };
 }
@@ -62,6 +65,15 @@ export function migrate(doc) {
   for (const k of ['lessons', 'journey', 'achievements', 'daysPlayed', 'best', 'localBoard']) {
     if (!d.progress[k]) d.progress[k] = base.progress[k];
   }
+  d.progress.birdAwards = Object.fromEntries(Object.entries(d.progress.birdAwards || {})
+    .filter(([id, earned]) => /^[a-z][a-z0-9-]{1,40}$/.test(id) && earned === true));
+  const appearance = d.progress.appearance;
+  d.progress.appearance = appearance && typeof appearance.bird === 'string' && typeof appearance.roost === 'string'
+    && Number.isSafeInteger(appearance.changedAt) && appearance.changedAt >= 0
+    ? { bird: appearance.bird, roost: appearance.roost, changedAt: appearance.changedAt } : base.progress.appearance;
+  d.progress.weeklyBests = Object.fromEntries(Object.entries(d.progress.weeklyBests || {})
+    .filter(([week, score]) => /^weekly-\d{4}-\d{2}-\d{2}$/.test(week) && Number.isSafeInteger(score) && score >= 0)
+    .sort(([a], [b]) => b.localeCompare(a)).slice(0, 12));
   d.version = SAVE_VERSION;
   return d;
 }
@@ -71,13 +83,12 @@ export function loadSave(storage) {
     const raw = storage.getItem(KEY);
     if (!raw) return { doc: defaultSave(), status: 'fresh' };
     const parsed = JSON.parse(raw);
-    const doc = migrate(parsed);
-    if (doc.checksum && doc.checksum !== checksumOf(doc)) {
+    if (parsed?.checksum && parsed.checksum !== checksumOf(parsed)) {
       // Corrupted: preserve the evidence, start clean.
       try { storage.setItem(`${KEY}.corrupt.${Date.now()}`, raw); } catch { /* ignore */ }
       return { doc: defaultSave(), status: 'corrupt-reset' };
     }
-    return { doc, status: 'loaded' };
+    return { doc: migrate(parsed), status: 'loaded' };
   } catch {
     return { doc: defaultSave(), status: 'unreadable' };
   }
@@ -105,7 +116,7 @@ export function isDescendant(candidate, base) {
     const a = (p.journey || {})[k], b = (q.journey || {})[k];
     return a && (a.bestScore || 0) >= (b.bestScore || 0);
   });
-  return superset(p.lessons, q.lessons) && superset(p.achievements, q.achievements) && journeyOk &&
+  return superset(p.lessons, q.lessons) && superset(p.achievements, q.achievements) && superset(p.birdAwards, q.birdAwards) && journeyOk &&
     (p.totalRuns || 0) >= (q.totalRuns || 0);
 }
 
@@ -134,6 +145,13 @@ export function mergeSaves(a, b) {
   }
   out.progress.totalGates = Math.max(out.progress.totalGates || 0, src.progress.totalGates || 0);
   out.progress.totalRuns = Math.max(out.progress.totalRuns || 0, src.progress.totalRuns || 0);
+  Object.assign(out.progress.birdAwards, src.progress.birdAwards);
+  if (src.progress.appearance.changedAt > out.progress.appearance.changedAt) out.progress.appearance = src.progress.appearance;
+  for (const [week, score] of Object.entries(src.progress.weeklyBests)) {
+    out.progress.weeklyBests[week] = Math.max(out.progress.weeklyBests[week] ?? score, score);
+  }
+  out.progress.weeklyBests = Object.fromEntries(Object.entries(out.progress.weeklyBests)
+    .sort(([a], [b]) => b.localeCompare(a)).slice(0, 12));
   out.progress.localBoard = [...(out.progress.localBoard || []), ...(src.progress.localBoard || [])]
     .sort((x, y) => y.score - x.score).slice(0, 50);
   return out;

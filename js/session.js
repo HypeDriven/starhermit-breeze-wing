@@ -128,6 +128,7 @@ export class GameSession {
         state: JSON.parse(serialize(this.state)),
         envelope: this.envelope,
         rawConfig: this.rawConfig,
+        commandCounter: this._cmdCounter,
         savedAt: Date.now(),
       }));
     } catch { /* quota / privacy mode: snapshot is best-effort */ }
@@ -139,9 +140,14 @@ export class GameSession {
       const raw = storage.getItem(SAFE_SNAPSHOT_KEY);
       if (!raw) return null;
       const data = JSON.parse(raw);
-      const s = new GameSession(data.state.config, { build: data.build, sessionId: data.sessionId, rawConfig: data.rawConfig || null });
+      const s = new GameSession(data.state.config, { build: data.build, sessionId: data.sessionId, rawConfig: data.rawConfig || null,
+        allowUndo: data.state.config.mode === 'practice' });
       s.state = deserialize(JSON.stringify(data.state));
       s.envelope = data.envelope;
+      const prefix = `${s.sessionId}-`;
+      const ids = s.envelope.commands.map(({ id }) => typeof id === 'string' && id.startsWith(prefix) ? Number(id.slice(prefix.length)) : 0);
+      s._cmdCounter = ids.reduce((max, id) => Number.isSafeInteger(id) && id > max ? id : max,
+        Number.isSafeInteger(data.commandCounter) && data.commandCounter >= 0 ? data.commandCounter : 0);
       return s;
     } catch {
       return null;
